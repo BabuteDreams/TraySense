@@ -1,3 +1,5 @@
 *.exe
 *.res
 *.obj
+ai-usage/bin/
+ai-usage/obj/
