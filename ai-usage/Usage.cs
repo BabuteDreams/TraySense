@@ -34,7 +34,7 @@ public static class Usage
     // ---- Claude: además, `claude -p /usage`. Claude Code gestiona su propia sesión. ----
 
     private static readonly Regex UsageLine = new(
-        @"^Current (?<window>session|week \(all models\)): (?<used>\d+(\.\d+)?)% used\W+resets (?:(?<date>[A-Z][a-z]{2} \d{1,2})(?:,| at) )?(?<time>\d{1,2}(:\d{2})?[ap]m) \((?<zone>[^)]+)\)",
+        @"^Current (?<window>session|week \(all models\)): (?<used>\d+(\.\d+)?)% used(?:\W+resets (?:(?<date>[A-Z][a-z]{2} \d{1,2})(?:,| at) )?(?<time>\d{1,2}(:\d{2})?[ap]m) \((?<zone>[^)]+)\)|[ \t\r]*$)",
         RegexOptions.Multiline);
 
     /// <summary>Lee el texto de `/usage`. Una línea que no se entiende se ignora.</summary>
@@ -43,6 +43,14 @@ public static class Usage
         var result = new List<UsageWindow>();
         foreach (Match match in UsageLine.Matches(text))
         {
+            var label = match.Groups["window"].Value == "session" ? "Session" : "Weekly";
+            var used = double.Parse(match.Groups["used"].Value, CultureInfo.InvariantCulture);
+            // Sin ventana en curso (no hay sesión activa), `/usage` no da hora de reinicio: ResetsAt = 0.
+            if (!match.Groups["time"].Success)
+            {
+                result.Add(new UsageWindow(label, used, 0, now));
+                continue;
+            }
             if (!TimeZoneInfo.TryFindSystemTimeZoneById(match.Groups["zone"].Value, out var zone)
                 || !DateTime.TryParseExact(match.Groups["time"].Value, ["h:mmtt", "htt"],
                     CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
@@ -57,8 +65,7 @@ public static class Usage
             // El texto no trae año y, a veces, tampoco día: se toma la siguiente fecha posible.
             if (!dated && reset < local) reset = reset.AddDays(1);
             else if (dated && reset < local.AddDays(-1)) reset = reset.AddYears(1);
-            result.Add(new UsageWindow(match.Groups["window"].Value == "session" ? "Session" : "Weekly",
-                double.Parse(match.Groups["used"].Value, CultureInfo.InvariantCulture),
+            result.Add(new UsageWindow(label, used,
                 new DateTimeOffset(reset, zone.GetUtcOffset(reset)).ToUnixTimeSeconds(), now));
         }
         return result;
@@ -73,9 +80,13 @@ public static class Usage
             .GroupBy(w => w.Label)
             .Select(group =>
             {
-                var latest = group.Max(w => w.ResetsAt);
+                // "Sin ventana en curso" sustituye a las ventanas que ya habían terminado al leerlo.
+                var idle = group.FirstOrDefault(w => w.ResetsAt == 0);
+                var windows = group.Where(w => w.ResetsAt != 0 && (idle is null || w.ResetsAt > idle.CapturedAt)).ToList();
+                if (windows.Count == 0) return idle!;
+                var latest = windows.Max(w => w.ResetsAt);
                 // `/usage` redondea la hora de reinicio al minuto.
-                return group.Where(w => latest - w.ResetsAt <= 120)
+                return windows.Where(w => latest - w.ResetsAt <= 120)
                     .OrderByDescending(w => w.UsedPercent).ThenByDescending(w => w.CapturedAt).First();
             })
             .OrderBy(w => w.Label == "Session" ? 0 : 1)

@@ -1786,7 +1786,7 @@ static void seg_ai(SEG *s, int a, int win, COLORREF fg)
     const AIWIN *w = &g_ai[a][win];
     long long now = unix_now();
     s->glyph = 0; s->c = fg; s->al = 255;
-    if (!w->ok || w->reset <= now) { lstrcpyW(s->t, L"--"); return; }
+    if (!w->ok || (w->reset && w->reset <= now)) { lstrcpyW(s->t, L"--"); return; } /* reset 0: no window running */
     _snwprintf(s->t, 16, L"%d%%", (int)(ai_left(w) + 0.5)); s->t[15] = 0;
     if (now - w->captured > AI_STALE) s->c = g_light ? RGB(120, 120, 120) : RGB(140, 140, 140);
     else s->c = ai_color(ai_left(w), fg);
@@ -2358,11 +2358,12 @@ static int ai_panel(HDC dc, DWORD *px, BYTE *cov, int W, int H, int a, COLORREF 
     for (int k = 0; k < W_N; k++) {
         if (!ai_shows(a, k)) continue;
         const AIWIN *w = &g_ai[a][k];
-        int live = w->ok && w->reset > now;
+        int live = w->ok && (!w->reset || w->reset > now);
         wchar_t val[32] = L"--", info[96] = L"Sin datos de esta ventana", age[96] = L"";
         if (live) {
             _snwprintf(val, 32, L"%d%% disponible", (int)(ai_left(w) + 0.5));
-            ai_reset_text(w, now, info, 96);
+            if (w->reset) ai_reset_text(w, now, info, 96);
+            else lstrcpyW(info, k == W_SESSION ? L"Sin sesi\x00F3n activa" : L"Sin hora de reinicio");
         } else if (w->ok) lstrcpyW(info, L"Ventana reiniciada; sin dato nuevo");
         if (w->ok) ai_age_text(now - w->captured, age, 96);
         if (px) {
