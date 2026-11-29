@@ -538,7 +538,7 @@ static void pio_init(void)
     if (g_pio != INVALID_HANDLE_VALUE) { CloseHandle(g_pio); g_pio = INVALID_HANDLE_VALUE; }
     unsigned b;
 #ifdef _MSC_VER
-    int r[4]; __cpuid(r, 0); b = (unsigned)r[1];
+    int cpuinfo[4]; __cpuid(cpuinfo, 0); b = (unsigned)cpuinfo[1];
 #else
     unsigned a, c, d;
     if (!__get_cpuid(0, &a, &b, &c, &d)) b = 0;
@@ -1288,7 +1288,7 @@ typedef struct {
     RECT lastPos, grc[8];
     int ngrp, gid[8], vert;
     wchar_t sig[320];
-    HFONT font, small, ico;
+    HFONT font, smallFont, ico;
     HBITMAP big;
     DWORD *bp;
     int bigW, bigH;
@@ -1355,7 +1355,7 @@ static LRESULT CALLBACK barproc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
 static void bar_create(HWND tb, int primary)
 {
     if (bar->font) DeleteObject(bar->font);
-    if (bar->small) DeleteObject(bar->small);
+    if (bar->smallFont) DeleteObject(bar->smallFont);
     if (bar->ico) DeleteObject(bar->ico);
     if (bar->big) DeleteObject(bar->big);
     ZeroMemory(bar, sizeof *bar);
@@ -1385,7 +1385,7 @@ static void bar_destroy(BAR *b)
     b->wnd = NULL;
     if (w && IsWindow(w)) DestroyWindow(w);
     if (b->font) DeleteObject(b->font);
-    if (b->small) DeleteObject(b->small);
+    if (b->smallFont) DeleteObject(b->smallFont);
     if (b->ico) DeleteObject(b->ico);
     if (b->big) DeleteObject(b->big);
     ZeroMemory(b, sizeof *b);
@@ -1688,15 +1688,15 @@ static void bar_fonts(HDC dc)
 {
     if (bar->font && bar->fontDpi == g_dpi) return;
     if (bar->font) DeleteObject(bar->font);
-    if (bar->small) DeleteObject(bar->small);
+    if (bar->smallFont) DeleteObject(bar->smallFont);
     if (bar->ico) DeleteObject(bar->ico);
     int tp = SC(14) * SS, sp = SC(12) * SS, ip = SC(16) * SS;
     bar->font = mkfont(dc, L"Segoe UI Variable Text", tp, FW_NORMAL);
     if (!bar->font) bar->font = mkfont(dc, L"Segoe UI", tp, FW_NORMAL);
     if (!bar->font) bar->font = CreateFontW(-tp, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
-    bar->small = mkfont(dc, L"Segoe UI Variable Text", sp, FW_NORMAL);
-    if (!bar->small) bar->small = mkfont(dc, L"Segoe UI", sp, FW_NORMAL);
-    if (!bar->small) bar->small = CreateFontW(-sp, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
+    bar->smallFont = mkfont(dc, L"Segoe UI Variable Text", sp, FW_NORMAL);
+    if (!bar->smallFont) bar->smallFont = mkfont(dc, L"Segoe UI", sp, FW_NORMAL);
+    if (!bar->smallFont) bar->smallFont = CreateFontW(-sp, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
     bar->ico = mkfont(dc, L"Segoe Fluent Icons", ip, FW_NORMAL);
     if (!bar->ico) bar->ico = mkfont(dc, L"Segoe MDL2 Assets", ip, FW_NORMAL);
     for (int k = 0; k < 4; k++) {
@@ -1753,7 +1753,7 @@ static int layout(HDC dc, SEG *sg, int n, int compact, int HB)
         }
         return X + SC(4) * SS;
     }
-    SelectObject(dc, bar->small);
+    SelectObject(dc, bar->smallFont);
     ink(dc, L'0', &top, &h, &d1, &d2);
     GetTextMetricsW(dc, &tm);
     int gap = SC(3) * SS, yTop = HB / 2 - gap / 2 - h - top, yBot = HB / 2 + gap / 2 - top, yMid = HB / 2 - h / 2 - top;
@@ -1782,7 +1782,7 @@ static int layout_col(HDC dc, SEG *sg, int n, int WB)
 {
     int gs = SC(16) * SS, top, h, d1, d2, Y = SC(6) * SS;
     TEXTMETRICW tm;
-    SelectObject(dc, bar->small);
+    SelectObject(dc, bar->smallFont);
     ink(dc, L'0', &top, &h, &d1, &d2);
     GetTextMetricsW(dc, &tm);
     for (int i = 0; i < n; i++) {
@@ -1943,7 +1943,7 @@ static void bar_draw(int force)
     SetTextColor(mdc, RGB(255, 255, 255));
     for (int i = 0; i < n; i++) {
         if (sg[i].glyph) continue;
-        SelectObject(mdc, sg[i].f ? bar->small : bar->font);
+        SelectObject(mdc, sg[i].f ? bar->smallFont : bar->font);
         TextOutW(mdc, sg[i].x, sg[i].y, sg[i].t, lstrlenW(sg[i].t));
         int x0 = sg[i].x / SS - 1, x1 = (sg[i].x + sg[i].w) / SS + 1, y0 = sg[i].y / SS, y1 = (sg[i].y + sg[i].h) / SS + 1;
         for (int y = y0 < 0 ? 0 : y0; y < y1 && y < H; y++)
