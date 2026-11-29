@@ -220,13 +220,50 @@ public static class Usage
         throw new InvalidOperationException("Codex se cerró sin responder.");
     }
 
-    /// <summary>Busca solo en rutas absolutas del PATH, nunca en la carpeta actual.</summary>
+    /// <summary>
+    /// Busca en el PATH y, si no está, en las carpetas de instalación habituales del usuario que
+    /// ejecuta el programa. Solo rutas absolutas, nunca la carpeta actual.
+    /// </summary>
     private static string? FindOnPath(params string[] names) =>
         (Environment.GetEnvironmentVariable("PATH") ?? "")
         .Split(';', StringSplitOptions.RemoveEmptyEntries)
+        .Concat(
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"),
+        ])
         .Where(Path.IsPathFullyQualified)
+        .Concat(CodexDesktopFolders())
+        .Concat(VsCodeFolders("anthropic.claude-code-*", "resources", "native-binary"))
+        .Concat(VsCodeFolders("openai.chatgpt-*", "bin", "windows-x86_64"))
         .SelectMany(dir => names.Select(name => Path.Combine(dir, name)))
         .FirstOrDefault(File.Exists);
+
+    /// <summary>
+    /// Copia de codex.exe que deja la app de escritorio. La app de escritorio de Claude no sirve:
+    /// su claude.exe es la aplicación de ventana, no Claude Code.
+    /// </summary>
+    private static IEnumerable<string> CodexDesktopFolders()
+    {
+        var root = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "Codex", "bin");
+        return Directory.Exists(root)
+            ? new DirectoryInfo(root).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).Select(d => d.FullName)
+            : [];
+    }
+
+    /// <summary>Binarios que traen las extensiones de VS Code; primero la instalada más recientemente.</summary>
+    private static IEnumerable<string> VsCodeFolders(string extension, params string[] sub)
+    {
+        var root = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".vscode", "extensions");
+        return Directory.Exists(root)
+            ? new DirectoryInfo(root).GetDirectories(extension)
+                .OrderByDescending(d => d.CreationTimeUtc)
+                .Select(d => Path.Combine([d.FullName, .. sub]))
+            : [];
+    }
 
     private static double? Number(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object

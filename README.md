@@ -39,6 +39,34 @@ Other stuff:
 
 Download the exe from [releases](https://github.com/DMTWEAKS/traysense/releases) and run it. Only get it from there, see SECURITY.md for how to check it's the real one. Right click for settings, left click opens Task Manager.
 
+## Consumo de Claude y ChatGPT: cuándo usar AiUsage.exe
+
+`AiUsage.exe` es un programa auxiliar que lee el consumo de Claude y ChatGPT (Codex) para que TraySense lo muestre en la barra.
+
+**Úsalo** si quieres ver ese consumo: cópialo en la misma carpeta que el ejecutable de TraySense. No hace falta abrirlo, TraySense lo arranca solo. Después de copiarlo, espera un par de minutos o reinicia TraySense. Para reemplazarlo, cierra antes TraySense.
+
+**No lo necesitas** si solo quieres el monitor del sistema (CPU, RAM, GPU, disco y red).
+
+Si falta, los indicadores de Claude y ChatGPT se quedan en `--`.
+
+Requisitos para cada usuario de Windows:
+
+- Windows de 64 bits (x64). No hace falta instalar .NET porque va incluido. El aviso de TraySense que menciona .NET 10 está desactualizado.
+- Para Claude, Claude Code: la versión de consola o la extensión de VS Code. La aplicación de escritorio de Claude no sirve.
+- Para ChatGPT, Codex: la versión de consola, la extensión de VS Code o la copia que la aplicación de escritorio deje en `%LOCALAPPDATA%\OpenAI\Codex\bin`. Si se instaló con npm, necesita Node.js.
+- Haber iniciado sesión en cada uno con el mismo usuario que ejecuta TraySense.
+- TraySense **sin** permisos de administrador. Como administrador, la lectura de consumo se desactiva por seguridad, también con el arranque automático como administrador.
+
+Si sigue sin funcionar, ejecuta `diagnostico-ia.cmd` desde la carpeta de TraySense, sin permisos de administrador. Genera `diagnostico-ia-<equipo>.txt`. El informe incluye el nombre de usuario y del equipo, rutas, el `PATH` y los porcentajes de consumo: revísalo antes de compartirlo.
+
+Para volver a generar `AiUsage.exe` (requiere el SDK de .NET 10), desde la raíz del repositorio:
+
+```
+dotnet publish ai-usage/AiUsage.csproj -c Release -o publish
+```
+
+Copia después `publish/AiUsage.exe` a la raíz.
+
 ## Uninstall
 
 Untick "Start with Windows" (this also removes the copy in Program Files), exit, delete the exe. If you don't need PawnIO anymore, remove it from Settings > Apps.

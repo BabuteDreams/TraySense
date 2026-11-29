@@ -1,4 +1,5 @@
 *.exe
+!/AiUsage.exe
 *.res
 *.obj
 ai-usage/bin/
