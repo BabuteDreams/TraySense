@@ -91,6 +91,8 @@ The PawnIO modules in `pawnio/` are LGPL-2.1, see THIRD_PARTY.md.
 
 ### Peripheral battery
 
-TraySense can display up to four connected Bluetooth peripherals when Windows exposes a numeric battery percentage. The separate `PeripheralBattery.exe` must be next to TraySense. The helper refreshes every 30 seconds after a completed scan; slow scans can take longer. Right-click the bar to enable or disable the indicators and inspect device names. The feature does not run while TraySense is elevated. Proprietary 2.4 GHz receiver protocols and Bluetooth GATT fallback are not implemented, so some devices will not appear. Windows may expose an older device-reported value; it does not provide a reliable measurement timestamp in this path.
+TraySense can display up to four connected Bluetooth peripherals when Windows exposes a numeric battery percentage. The battery and AI helpers are embedded in the single executable and extracted to a temporary folder while the application runs. The helper refreshes every 30 seconds after a completed scan; slow scans can take longer. Right-click the bar to enable or disable the indicators and inspect device names. The feature does not run while TraySense is elevated. Proprietary 2.4 GHz receiver protocols and Bluetooth GATT fallback are not implemented, so some devices will not appear. Windows may expose an older device-reported value; it does not provide a reliable measurement timestamp in this path.
 
 Discovery and display concepts were informed by [BT-Device-Battery-Info](https://github.com/borferkic/BT-Device-Battery-Info) and [taskbar-battery-widget](https://github.com/Gabrielfch/taskbar-battery-widget), both MIT-licensed. No source code from those projects is bundled.
+
+Build the single-file executable with `build.bat msvc` using the .NET 10 SDK, Windows SDK, and Visual Studio C++ Build Tools. The build publishes both embedded helpers before compiling the main application.

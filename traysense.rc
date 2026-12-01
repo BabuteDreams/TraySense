@@ -4,3 +4,5 @@
 3 ICON "ai-usage/chatgpt.ico"
 101 RCDATA "pawnio/IntelMSR.bin"
 102 RCDATA "pawnio/AMDFamily17.bin"
+103 RCDATA "build-single/AiUsage.exe"
+104 RCDATA "build-single/PeripheralBattery.exe"

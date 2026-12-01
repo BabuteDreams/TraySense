@@ -129,7 +129,7 @@ static int copy_self(const wchar_t *dst)
     LARGE_INTEGER sz, zero = { 0 };
     DWORD got, w;
     int ok = 0;
-    if (g_self == INVALID_HANDLE_VALUE || !GetFileSizeEx(g_self, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (16 << 20))
+    if (g_self == INVALID_HANDLE_VALUE || !GetFileSizeEx(g_self, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (256 << 20))
         return 0;
     BYTE *buf = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)sz.QuadPart);
     if (!buf) return 0;
@@ -1303,7 +1303,7 @@ typedef struct {
     RECT lastPos, grc[12];
     int ngrp, gid[12], vert;
     wchar_t sig[480];
-    HFONT font, smallFont, ico;
+    HFONT font, smallFont, ringFont, ico;
     HBITMAP big;
     DWORD *bp;
     int bigW, bigH;
@@ -1371,6 +1371,7 @@ static void bar_create(HWND tb, int primary)
 {
     if (bar->font) DeleteObject(bar->font);
     if (bar->smallFont) DeleteObject(bar->smallFont);
+    if (bar->ringFont) DeleteObject(bar->ringFont);
     if (bar->ico) DeleteObject(bar->ico);
     if (bar->big) DeleteObject(bar->big);
     ZeroMemory(bar, sizeof *bar);
@@ -1401,6 +1402,7 @@ static void bar_destroy(BAR *b)
     if (w && IsWindow(w)) DestroyWindow(w);
     if (b->font) DeleteObject(b->font);
     if (b->smallFont) DeleteObject(b->smallFont);
+    if (b->ringFont) DeleteObject(b->ringFont);
     if (b->ico) DeleteObject(b->ico);
     if (b->big) DeleteObject(b->big);
     ZeroMemory(b, sizeof *b);
@@ -1657,6 +1659,51 @@ static void seg_watts(SEG *s, int m, COLORREF fg)
     _snwprintf(s->t, 16, L"%dW", (int)(g_val[m] + 0.5)); s->t[15] = 0;
 }
 
+/* Embedded helpers are extracted into a new per-process temporary directory.
+   They are never launched from an elevated TraySense instance. */
+static wchar_t g_helperDir[MAX_PATH];
+static int helper_extract(int resourceId, const wchar_t *name, wchar_t *out)
+{
+    if (!g_helperDir[0]) {
+        wchar_t base[MAX_PATH], guid[40]; GUID id;
+        DWORD n = GetTempPathW(MAX_PATH, base);
+        if (!n || n >= MAX_PATH - 80 || FAILED(CoCreateGuid(&id)) || !StringFromGUID2(&id, guid, ARRAYSIZE(guid))) return 0;
+        _snwprintf(g_helperDir, MAX_PATH, L"%sTraySense-%s", base, guid); g_helperDir[MAX_PATH - 1] = 0;
+        if (!CreateDirectoryW(g_helperDir, NULL)) { g_helperDir[0] = 0; return 0; }
+    }
+    if (lstrlenW(g_helperDir) + lstrlenW(name) + 2 >= MAX_PATH) return 0;
+    _snwprintf(out, MAX_PATH, L"%s\\%s", g_helperDir, name); out[MAX_PATH - 1] = 0;
+    DWORD attr = GetFileAttributesW(out);
+    if (attr != INVALID_FILE_ATTRIBUTES) return !(attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    HMODULE self = GetModuleHandleW(NULL);
+    HRSRC r = FindResourceW(self, MAKEINTRESOURCEW(resourceId), (LPCWSTR)RT_RCDATA);
+    HGLOBAL loaded = r ? LoadResource(self, r) : NULL;
+    const void *data = loaded ? LockResource(loaded) : NULL;
+    DWORD size = r ? SizeofResource(self, r) : 0, wrote = 0;
+    if (!data || !size) return 0;
+    HANDLE f = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int ok = WriteFile(f, data, size, &wrote, NULL) && wrote == size;
+    CloseHandle(f);
+    if (!ok) DeleteFileW(out);
+    return ok;
+}
+static void helper_cleanup(HANDLE *process, const wchar_t *name)
+{
+    if (*process) {
+        if (WaitForSingleObject(*process, 0) == WAIT_TIMEOUT) {
+            TerminateProcess(*process, 0);
+            WaitForSingleObject(*process, 5000);
+        }
+        CloseHandle(*process); *process = NULL;
+    }
+    if (g_helperDir[0]) {
+        wchar_t path[MAX_PATH];
+        _snwprintf(path, MAX_PATH, L"%s\\%s", g_helperDir, name); path[MAX_PATH - 1] = 0;
+        DeleteFileW(path);
+    }
+}
+
 /* AI usage. AiUsage.exe (see ai-usage/) asks Claude Code and Codex and writes a
    tab separated file; this side only reads it and never touches credentials. */
 enum { AI_CLAUDE, AI_CHATGPT, AI_N };
@@ -1694,8 +1741,7 @@ static int ai_file(void)
     return 1;
 }
 
-/* Starts the helper next to the exe, and again (at most once a minute) if it dies.
-   Never from an elevated TraySense: the helper lives in a user writable folder. */
+/* Restart the embedded helper at most once a minute; never run it elevated. */
 static void ai_start(void)
 {
     static ULONGLONG last;
@@ -1709,12 +1755,9 @@ static void ai_start(void)
     last = now;
     const wchar_t *why = NULL;
     wchar_t exe[MAX_PATH], cmd[2 * MAX_PATH + 64];
-    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(exe, L'\\') : NULL;
     if (is_admin()) why = L"No disponible con TraySense ejecutado como administrador.";
-    else if (!slash || slash - exe > MAX_PATH - 16 || !ai_file()) why = L"No se pudo preparar AiUsage.exe.";
+    else if (!ai_file() || !helper_extract(103, L"AiUsage.exe", exe)) why = L"No se pudo preparar el componente integrado de IA.";
     else {
-        lstrcpyW(slash + 1, L"AiUsage.exe");
         _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" %lu \"%s\"", exe, GetCurrentProcessId(), g_aiFile);
         cmd[ARRAYSIZE(cmd) - 1] = 0;
         STARTUPINFOW si; ZeroMemory(&si, sizeof si); si.cb = sizeof si;
@@ -1722,7 +1765,7 @@ static void ai_start(void)
         if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             CloseHandle(pi.hThread);
             g_aiProc = pi.hProcess;
-        } else why = L"No se pudo iniciar AiUsage.exe (debe estar junto a TraySense y necesita .NET 10).";
+        } else why = L"No se pudo iniciar el componente integrado de IA.";
     }
     g_aiWhy = why;
 }
@@ -1832,14 +1875,11 @@ static void battery_read(void)
         last = now;
         if (is_admin()) return; /* Never execute a user-writable helper elevated. */
         wchar_t exe[MAX_PATH], cmd[2 * MAX_PATH + 64], dir[MAX_PATH];
-        DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-        wchar_t *slash = n && n < MAX_PATH ? wcsrchr(exe, L'\\') : NULL;
         DWORD d = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
-        if (!slash || slash - exe > MAX_PATH - 24 || !d || d > MAX_PATH - 50) return;
+        if (!d || d > MAX_PATH - 50 || !helper_extract(104, L"PeripheralBattery.exe", exe)) return;
         lstrcatW(dir, L"\\TraySense"); CreateDirectoryW(dir, NULL);
         _snwprintf(g_batFile, MAX_PATH, L"%s\\peripherals-%lu.tsv", dir, GetCurrentProcessId());
         g_batFile[MAX_PATH - 1] = 0; DeleteFileW(g_batFile);
-        lstrcpyW(slash + 1, L"PeripheralBattery.exe");
         _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" %lu \"%s\"", exe, GetCurrentProcessId(), g_batFile);
         cmd[ARRAYSIZE(cmd)-1] = 0;
         STARTUPINFOW si; PROCESS_INFORMATION pi;
@@ -1963,6 +2003,7 @@ static void bar_fonts(HDC dc)
     if (bar->font && bar->fontDpi == g_dpi) return;
     if (bar->font) DeleteObject(bar->font);
     if (bar->smallFont) DeleteObject(bar->smallFont);
+    if (bar->ringFont) DeleteObject(bar->ringFont);
     if (bar->ico) DeleteObject(bar->ico);
     int tp = SC(14) * SS, sp = SC(12) * SS, ip = SC(16) * SS;
     bar->font = mkfont(dc, L"Segoe UI Variable Text", tp, FW_NORMAL);
@@ -1971,6 +2012,8 @@ static void bar_fonts(HDC dc)
     bar->smallFont = mkfont(dc, L"Segoe UI Variable Text", sp, FW_NORMAL);
     if (!bar->smallFont) bar->smallFont = mkfont(dc, L"Segoe UI", sp, FW_NORMAL);
     if (!bar->smallFont) bar->smallFont = CreateFontW(-sp, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
+    bar->ringFont = mkfont(dc, L"Segoe UI", SC(9) * SS, FW_SEMIBOLD);
+    if (!bar->ringFont) bar->ringFont = CreateFontW(-SC(9) * SS, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
     bar->ico = mkfont(dc, L"Segoe Fluent Icons", ip, FW_NORMAL);
     if (!bar->ico) bar->ico = mkfont(dc, L"Segoe MDL2 Assets", ip, FW_NORMAL);
     for (int k = 0; k < 4; k++) {
@@ -2015,6 +2058,9 @@ static int layout(HDC dc, SEG *sg, int n, int compact, int HB)
                 if (i) X += SC(14) * SS;
                 sg[i].w = sg[i].h = gs;
                 sg[i].y = HB / 2 - gs / 2;
+            } else if (sg[i].sh >= G_BATTERY) {
+                int size = SC(28) * SS; if (size > HB - 2 * SS) size = HB - 2 * SS;
+                X += SC(3) * SS; sg[i].w = sg[i].h = size; sg[i].y = (HB - size) / 2; sg[i].f = 2;
             } else {
                 X += (sg[i - 1].glyph ? SC(6) : sg[i].al < 255 || sg[i].t[0] == 0x2191 ? SC(9) :
                       sg[i - 1].al < 255 ? SC(4) : SC(5)) * SS;
@@ -2037,6 +2083,11 @@ static int layout(HDC dc, SEG *sg, int n, int compact, int HB)
             sg[i].x = X; sg[i].w = sg[i].h = gs; sg[i].y = HB / 2 - gs / 2; X += gs;
             i++;
             continue;
+        }
+        if (sg[i].sh >= G_BATTERY) {
+            int size = SC(28) * SS; if (size > HB - 2 * SS) size = HB - 2 * SS;
+            X += SC(3) * SS; sg[i].x = X; sg[i].w = sg[i].h = size; sg[i].y = (HB - size) / 2; sg[i].f = 2;
+            X += size; i++; continue;
         }
         int a = i, b = (i + 1 < n && !sg[i + 1].glyph && sg[i + 1].al == 255) ? i + 1 : -1;
         X += (sg[a - 1].glyph ? SC(5) : SC(7)) * SS;
@@ -2069,6 +2120,11 @@ static int layout_col(HDC dc, SEG *sg, int n, int WB)
             Y += gs + SC(4) * SS;
             continue;
         }
+        if (sg[i].sh >= G_BATTERY) {
+            int size = SC(28) * SS; if (size > WB - 2 * SS) size = WB - 2 * SS;
+            sg[i].w = sg[i].h = size; sg[i].x = (WB - size) / 2; sg[i].y = Y; sg[i].f = 2;
+            Y += size + SC(4) * SS; continue;
+        }
         sg[i].w = text_w(dc, sg[i].t);
         sg[i].h = tm.tmHeight;
         sg[i].x = (WB - sg[i].w) / 2;
@@ -2093,6 +2149,36 @@ static void find_groups(SEG *sg, int n)
         InflateRect(&r, SC(5), SC(4));
         bar->grc[bar->ngrp] = r;
         bar->gid[bar->ngrp++] = sg[i].sh;
+    }
+}
+
+/* Anti-aliased circular battery gauge on the premultiplied-alpha bar bitmap. */
+static void battery_ring(DWORD *px, int W, int H, const SEG *s, int percent)
+{
+    const double pi = 3.14159265358979323846;
+    double x0 = (double)s->x / SS, y0 = (double)s->y / SS, size = (double)s->w / SS;
+    double cx = x0 + size / 2.0, cy = y0 + size / 2.0;
+    double radius = size / 2.0 - 1.0, thickness = SC(2); if (thickness < 1.0) thickness = 1.0;
+    if (radius <= thickness) return;
+    if (percent < 0) percent = 0; if (percent > 100) percent = 100;
+    int left = (int)x0, top = (int)y0, right = (int)(x0 + size + 1), bottom = (int)(y0 + size + 1);
+    for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        int active = 0, track = 0;
+        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+            double dx = x + (sx + 0.5) / 4.0 - cx, dy = y + (sy + 0.5) / 4.0 - cy;
+            double r = sqrt(dx * dx + dy * dy);
+            if (r < radius - thickness || r > radius) continue;
+            double angle = atan2(dx, -dy); if (angle < 0) angle += 2 * pi;
+            if (percent == 100 || angle < 2 * pi * percent / 100.0) active++; else track++;
+        }
+        int alpha = (active * 255 + track * 55) / 16; if (!alpha) continue;
+        COLORREF c = s->c; DWORD old = px[y * W + x]; int oldA = (old >> 24) & 255;
+        int inv = 255 - alpha, a = alpha + oldA * inv / 255;
+        int red = GetRValue(c) * alpha / 255 + ((old >> 16) & 255) * inv / 255;
+        int green = GetGValue(c) * alpha / 255 + ((old >> 8) & 255) * inv / 255;
+        int blue = GetBValue(c) * alpha / 255 + (old & 255) * inv / 255;
+        px[y * W + x] = ((DWORD)a << 24) | ((DWORD)red << 16) | ((DWORD)green << 8) | blue;
     }
 }
 
@@ -2171,8 +2257,8 @@ static void bar_draw(int force)
     for (int b = 0; b < g_batCount; b++) {
         if (g_bat[b].hidden) continue;
         sg[n].glyph = 1; sg[n].sh = G_BATTERY + b; n++;
-        sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
-        _snwprintf(sg[n].t, 16, L"%d%%", g_bat[b].percent); sg[n].t[15] = 0; n++;
+        sg[n].sh = G_BATTERY + b; sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
+        _snwprintf(sg[n].t, 16, L"%d", g_bat[b].percent); sg[n].t[15] = 0; n++;
     }
 
     wchar_t sig[480]; int p = _snwprintf(sig, 480, L"%d|%d|%d|%d|%d|%d|", vert ? VW : H, vert, g_dpi, g_light, n, bar->compact);
@@ -2230,8 +2316,12 @@ static void bar_draw(int force)
     SetTextColor(mdc, RGB(255, 255, 255));
     for (int i = 0; i < n; i++) {
         if (sg[i].glyph) continue;
-        SelectObject(mdc, sg[i].f ? bar->smallFont : bar->font);
-        TextOutW(mdc, sg[i].x, sg[i].y, sg[i].t, lstrlenW(sg[i].t));
+        SelectObject(mdc, sg[i].f == 2 ? bar->ringFont : sg[i].f ? bar->smallFont : bar->font);
+        if (sg[i].f == 2) {
+            int top, h, left, w; ink(mdc, L'0', &top, &h, &left, &w);
+            TextOutW(mdc, sg[i].x + (sg[i].w - text_w(mdc, sg[i].t)) / 2,
+                     sg[i].y + (sg[i].h - h) / 2 - top, sg[i].t, lstrlenW(sg[i].t));
+        } else TextOutW(mdc, sg[i].x, sg[i].y, sg[i].t, lstrlenW(sg[i].t));
         int x0 = sg[i].x / SS - 1, x1 = (sg[i].x + sg[i].w) / SS + 1, y0 = sg[i].y / SS, y1 = (sg[i].y + sg[i].h) / SS + 1;
         for (int y = y0 < 0 ? 0 : y0; y < y1 && y < H; y++)
             for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++) segmap[y * W + x] = (BYTE)(i + 1);
@@ -2279,6 +2369,9 @@ static void bar_draw(int force)
             }
     }
 
+    for (int i = 0; i < n; i++)
+        if (!sg[i].glyph && sg[i].sh >= G_BATTERY && sg[i].sh < G_BATTERY + g_batCount)
+            battery_ring(px, W, H, &sg[i], g_bat[sg[i].sh - G_BATTERY].percent);
     ai_icons(mdc, sg, n);
     GdiFlush();
 
@@ -3015,7 +3108,7 @@ static void menu(void)
                 AppendMenuW(h, MF_STRING | (!g_bat[b].hidden ? MF_CHECKED : 0), 420 + b, label);
             }
             if (is_admin()) AppendMenuW(h, MF_STRING | MF_GRAYED, 0, L"  Unavailable when running as administrator");
-            else if (!g_batProc) AppendMenuW(h, MF_STRING | MF_GRAYED, 0, L"  PeripheralBattery.exe unavailable");
+            else if (!g_batProc) AppendMenuW(h, MF_STRING | MF_GRAYED, 0, L"  Integrated battery component unavailable");
             else if (!g_batCount) AppendMenuW(h, MF_STRING | MF_GRAYED, 0, L"  No battery readings available");
         }
     }
@@ -3363,6 +3456,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     g_quit = 1;
     SetEvent(g_wake);
     if (th) WaitForSingleObject(th, 2000);
+    helper_cleanup(&g_aiProc, L"AiUsage.exe");
+    helper_cleanup(&g_batProc, L"PeripheralBattery.exe");
+    if (g_batFile[0]) DeleteFileW(g_batFile);
+    if (g_helperDir[0]) RemoveDirectoryW(g_helperDir);
     reset_fonts();
     return 0;
 }
