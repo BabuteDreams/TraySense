@@ -1303,7 +1303,7 @@ typedef struct {
     RECT lastPos, grc[12];
     int ngrp, gid[12], vert;
     wchar_t sig[480];
-    HFONT font, smallFont, ico;
+    HFONT font, smallFont, ringFont, ico;
     HBITMAP big;
     DWORD *bp;
     int bigW, bigH;
@@ -1371,6 +1371,7 @@ static void bar_create(HWND tb, int primary)
 {
     if (bar->font) DeleteObject(bar->font);
     if (bar->smallFont) DeleteObject(bar->smallFont);
+    if (bar->ringFont) DeleteObject(bar->ringFont);
     if (bar->ico) DeleteObject(bar->ico);
     if (bar->big) DeleteObject(bar->big);
     ZeroMemory(bar, sizeof *bar);
@@ -1401,6 +1402,7 @@ static void bar_destroy(BAR *b)
     if (w && IsWindow(w)) DestroyWindow(w);
     if (b->font) DeleteObject(b->font);
     if (b->smallFont) DeleteObject(b->smallFont);
+    if (b->ringFont) DeleteObject(b->ringFont);
     if (b->ico) DeleteObject(b->ico);
     if (b->big) DeleteObject(b->big);
     ZeroMemory(b, sizeof *b);
@@ -2001,6 +2003,7 @@ static void bar_fonts(HDC dc)
     if (bar->font && bar->fontDpi == g_dpi) return;
     if (bar->font) DeleteObject(bar->font);
     if (bar->smallFont) DeleteObject(bar->smallFont);
+    if (bar->ringFont) DeleteObject(bar->ringFont);
     if (bar->ico) DeleteObject(bar->ico);
     int tp = SC(14) * SS, sp = SC(12) * SS, ip = SC(16) * SS;
     bar->font = mkfont(dc, L"Segoe UI Variable Text", tp, FW_NORMAL);
@@ -2009,6 +2012,8 @@ static void bar_fonts(HDC dc)
     bar->smallFont = mkfont(dc, L"Segoe UI Variable Text", sp, FW_NORMAL);
     if (!bar->smallFont) bar->smallFont = mkfont(dc, L"Segoe UI", sp, FW_NORMAL);
     if (!bar->smallFont) bar->smallFont = CreateFontW(-sp, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
+    bar->ringFont = mkfont(dc, L"Segoe UI", SC(9) * SS, FW_SEMIBOLD);
+    if (!bar->ringFont) bar->ringFont = CreateFontW(-SC(9) * SS, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Tahoma");
     bar->ico = mkfont(dc, L"Segoe Fluent Icons", ip, FW_NORMAL);
     if (!bar->ico) bar->ico = mkfont(dc, L"Segoe MDL2 Assets", ip, FW_NORMAL);
     for (int k = 0; k < 4; k++) {
@@ -2053,6 +2058,9 @@ static int layout(HDC dc, SEG *sg, int n, int compact, int HB)
                 if (i) X += SC(14) * SS;
                 sg[i].w = sg[i].h = gs;
                 sg[i].y = HB / 2 - gs / 2;
+            } else if (sg[i].sh >= G_BATTERY) {
+                int size = SC(28) * SS; if (size > HB - 2 * SS) size = HB - 2 * SS;
+                X += SC(3) * SS; sg[i].w = sg[i].h = size; sg[i].y = (HB - size) / 2; sg[i].f = 2;
             } else {
                 X += (sg[i - 1].glyph ? SC(6) : sg[i].al < 255 || sg[i].t[0] == 0x2191 ? SC(9) :
                       sg[i - 1].al < 255 ? SC(4) : SC(5)) * SS;
@@ -2075,6 +2083,11 @@ static int layout(HDC dc, SEG *sg, int n, int compact, int HB)
             sg[i].x = X; sg[i].w = sg[i].h = gs; sg[i].y = HB / 2 - gs / 2; X += gs;
             i++;
             continue;
+        }
+        if (sg[i].sh >= G_BATTERY) {
+            int size = SC(28) * SS; if (size > HB - 2 * SS) size = HB - 2 * SS;
+            X += SC(3) * SS; sg[i].x = X; sg[i].w = sg[i].h = size; sg[i].y = (HB - size) / 2; sg[i].f = 2;
+            X += size; i++; continue;
         }
         int a = i, b = (i + 1 < n && !sg[i + 1].glyph && sg[i + 1].al == 255) ? i + 1 : -1;
         X += (sg[a - 1].glyph ? SC(5) : SC(7)) * SS;
@@ -2107,6 +2120,11 @@ static int layout_col(HDC dc, SEG *sg, int n, int WB)
             Y += gs + SC(4) * SS;
             continue;
         }
+        if (sg[i].sh >= G_BATTERY) {
+            int size = SC(28) * SS; if (size > WB - 2 * SS) size = WB - 2 * SS;
+            sg[i].w = sg[i].h = size; sg[i].x = (WB - size) / 2; sg[i].y = Y; sg[i].f = 2;
+            Y += size + SC(4) * SS; continue;
+        }
         sg[i].w = text_w(dc, sg[i].t);
         sg[i].h = tm.tmHeight;
         sg[i].x = (WB - sg[i].w) / 2;
@@ -2131,6 +2149,36 @@ static void find_groups(SEG *sg, int n)
         InflateRect(&r, SC(5), SC(4));
         bar->grc[bar->ngrp] = r;
         bar->gid[bar->ngrp++] = sg[i].sh;
+    }
+}
+
+/* Anti-aliased circular battery gauge on the premultiplied-alpha bar bitmap. */
+static void battery_ring(DWORD *px, int W, int H, const SEG *s, int percent)
+{
+    const double pi = 3.14159265358979323846;
+    double x0 = (double)s->x / SS, y0 = (double)s->y / SS, size = (double)s->w / SS;
+    double cx = x0 + size / 2.0, cy = y0 + size / 2.0;
+    double radius = size / 2.0 - 1.0, thickness = SC(2); if (thickness < 1.0) thickness = 1.0;
+    if (radius <= thickness) return;
+    if (percent < 0) percent = 0; if (percent > 100) percent = 100;
+    int left = (int)x0, top = (int)y0, right = (int)(x0 + size + 1), bottom = (int)(y0 + size + 1);
+    for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        int active = 0, track = 0;
+        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+            double dx = x + (sx + 0.5) / 4.0 - cx, dy = y + (sy + 0.5) / 4.0 - cy;
+            double r = sqrt(dx * dx + dy * dy);
+            if (r < radius - thickness || r > radius) continue;
+            double angle = atan2(dx, -dy); if (angle < 0) angle += 2 * pi;
+            if (percent == 100 || angle < 2 * pi * percent / 100.0) active++; else track++;
+        }
+        int alpha = (active * 255 + track * 55) / 16; if (!alpha) continue;
+        COLORREF c = s->c; DWORD old = px[y * W + x]; int oldA = (old >> 24) & 255;
+        int inv = 255 - alpha, a = alpha + oldA * inv / 255;
+        int red = GetRValue(c) * alpha / 255 + ((old >> 16) & 255) * inv / 255;
+        int green = GetGValue(c) * alpha / 255 + ((old >> 8) & 255) * inv / 255;
+        int blue = GetBValue(c) * alpha / 255 + (old & 255) * inv / 255;
+        px[y * W + x] = ((DWORD)a << 24) | ((DWORD)red << 16) | ((DWORD)green << 8) | blue;
     }
 }
 
@@ -2209,8 +2257,8 @@ static void bar_draw(int force)
     for (int b = 0; b < g_batCount; b++) {
         if (g_bat[b].hidden) continue;
         sg[n].glyph = 1; sg[n].sh = G_BATTERY + b; n++;
-        sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
-        _snwprintf(sg[n].t, 16, L"%d%%", g_bat[b].percent); sg[n].t[15] = 0; n++;
+        sg[n].sh = G_BATTERY + b; sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
+        _snwprintf(sg[n].t, 16, L"%d", g_bat[b].percent); sg[n].t[15] = 0; n++;
     }
 
     wchar_t sig[480]; int p = _snwprintf(sig, 480, L"%d|%d|%d|%d|%d|%d|", vert ? VW : H, vert, g_dpi, g_light, n, bar->compact);
@@ -2268,8 +2316,12 @@ static void bar_draw(int force)
     SetTextColor(mdc, RGB(255, 255, 255));
     for (int i = 0; i < n; i++) {
         if (sg[i].glyph) continue;
-        SelectObject(mdc, sg[i].f ? bar->smallFont : bar->font);
-        TextOutW(mdc, sg[i].x, sg[i].y, sg[i].t, lstrlenW(sg[i].t));
+        SelectObject(mdc, sg[i].f == 2 ? bar->ringFont : sg[i].f ? bar->smallFont : bar->font);
+        if (sg[i].f == 2) {
+            int top, h, left, w; ink(mdc, L'0', &top, &h, &left, &w);
+            TextOutW(mdc, sg[i].x + (sg[i].w - text_w(mdc, sg[i].t)) / 2,
+                     sg[i].y + (sg[i].h - h) / 2 - top, sg[i].t, lstrlenW(sg[i].t));
+        } else TextOutW(mdc, sg[i].x, sg[i].y, sg[i].t, lstrlenW(sg[i].t));
         int x0 = sg[i].x / SS - 1, x1 = (sg[i].x + sg[i].w) / SS + 1, y0 = sg[i].y / SS, y1 = (sg[i].y + sg[i].h) / SS + 1;
         for (int y = y0 < 0 ? 0 : y0; y < y1 && y < H; y++)
             for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++) segmap[y * W + x] = (BYTE)(i + 1);
@@ -2317,6 +2369,9 @@ static void bar_draw(int force)
             }
     }
 
+    for (int i = 0; i < n; i++)
+        if (!sg[i].glyph && sg[i].sh >= G_BATTERY && sg[i].sh < G_BATTERY + g_batCount)
+            battery_ring(px, W, H, &sg[i], g_bat[sg[i].sh - G_BATTERY].percent);
     ai_icons(mdc, sg, n);
     GdiFlush();
 

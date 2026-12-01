@@ -95,4 +95,4 @@ TraySense can display up to four connected Bluetooth peripherals when Windows ex
 
 Discovery and display concepts were informed by [BT-Device-Battery-Info](https://github.com/borferkic/BT-Device-Battery-Info) and [taskbar-battery-widget](https://github.com/Gabrielfch/taskbar-battery-widget), both MIT-licensed. No source code from those projects is bundled.
 
-Build the single-file executable with `build.bat msvc` using the .NET 10 SDK, Windows SDK, and Visual Studio C++ Build Tools. The build publishes both embedded helpers before compiling the main application.
+Build `TraySense++.exe` with `build.bat msvc` using the .NET 10 SDK, Windows SDK, and Visual Studio C++ Build Tools. The build publishes both embedded helpers before compiling the main application.

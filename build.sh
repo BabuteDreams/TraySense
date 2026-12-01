@@ -11,5 +11,5 @@ cp build-single/ai/AiUsage.exe build-single/AiUsage.exe
 cp build-single/battery/PeripheralBattery.exe build-single/PeripheralBattery.exe
 "$WINDRES" traysense.rc -O coff -o build-single/traysense.res
 "$CC" -Os -s -mwindows -Wall -ffunction-sections -Wl,--gc-sections \
-    traysense.c build-single/traysense.res -o TraySense.exe -lole32 -loleaut32
-ls -l TraySense.exe
+    traysense.c build-single/traysense.res -o TraySense++.exe -lole32 -loleaut32
+ls -l TraySense++.exe
