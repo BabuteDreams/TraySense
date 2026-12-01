@@ -11,10 +11,10 @@ copy /y build-single\battery\PeripheralBattery.exe build-single\PeripheralBatter
 
 if /I "%1"=="msvc" goto msvc
 windres traysense.rc -O coff -o build-single\traysense.res || exit /b 1
-gcc -Os -s -mwindows -Wall -ffunction-sections -Wl,--gc-sections traysense.c build-single\traysense.res -o TraySense-unico.exe -lole32 -loleaut32 || exit /b 1
+gcc -Os -s -mwindows -Wall -ffunction-sections -Wl,--gc-sections traysense.c build-single\traysense.res -o TraySense++.exe -lole32 -loleaut32 || exit /b 1
 goto done
 :msvc
 rc /nologo /fo build-single\traysense.res traysense.rc || exit /b 1
-cl /nologo /O1 /W3 traysense.c build-single\traysense.res /Fo:build-single\traysense.obj /Fe:TraySense-unico.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib advapi32.lib ole32.lib oleaut32.lib || exit /b 1
+cl /nologo /O1 /W3 traysense.c build-single\traysense.res /Fo:build-single\traysense.obj /Fe:TraySense++.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib advapi32.lib ole32.lib oleaut32.lib || exit /b 1
 :done
-echo Built TraySense-unico.exe with both helpers embedded.
+echo Built TraySense++.exe with both helpers embedded.
