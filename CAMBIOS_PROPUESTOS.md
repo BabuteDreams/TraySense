@@ -14,6 +14,8 @@
 - Places the indicators after ChatGPT. A circular gauge surrounds each number and changes with the remaining charge; the number and gauge use red at 15% or lower, orange from 16% to 30%, and the normal foreground color above 30%.
 - Proprietary 2.4 GHz receiver protocols and a GATT fallback are not implemented. Some peripherals may not appear, and Windows can report an older value. The detection and presentation references are linked in the README.
 
+- The taskbar menu can enable or disable the circular gauge independently; when disabled, the percentage remains visible. The preference persists across restarts.
+
 ### Single executable and build
 
 - Builds `TraySense++.exe` with both self-contained helpers embedded. At runtime, they are extracted to a temporary directory, run as separate processes and are removed on normal exit.
@@ -39,6 +41,8 @@
 - Muestra hasta cuatro periféricos Bluetooth conectados cuando Windows facilita un porcentaje numérico. Cada dispositivo puede mostrarse u ocultarse por separado y la preferencia se conserva mediante un identificador.
 - Coloca los indicadores después de ChatGPT. Un gráfico circular rodea cada número y cambia con la carga restante; el número y el anillo son rojos con 15 % o menos, naranjas del 16 % al 30 % y del color normal por encima del 30 %.
 - No se incluyen protocolos propietarios de receptores de 2,4 GHz ni una alternativa GATT. Algunos periféricos pueden no aparecer y Windows puede proporcionar un valor anterior. Las referencias de detección y presentación se enlazan en el README.
+
+- El menú de la barra permite activar o desactivar el anillo de forma independiente; al desactivarlo, el porcentaje sigue visible. La preferencia se conserva entre reinicios.
 
 ### Ejecutable único y compilación
 

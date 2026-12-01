@@ -1859,7 +1859,7 @@ static void ai_icons(HDC dc, const SEG *sg, int n)
 typedef struct { wchar_t name[96], id[65]; int kind, percent, hidden; } BATDEV;
 static BATDEV g_bat[BAT_MAX];
 static int g_batCount;
-static DWORD g_batEnabled = 1;
+static DWORD g_batEnabled = 1, g_batRing = 1;
 static HANDLE g_batProc;
 static wchar_t g_batFile[MAX_PATH];
 
@@ -2257,8 +2257,8 @@ static void bar_draw(int force)
     for (int b = 0; b < g_batCount; b++) {
         if (g_bat[b].hidden) continue;
         sg[n].glyph = 1; sg[n].sh = G_BATTERY + b; n++;
-        sg[n].sh = G_BATTERY + b; sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
-        _snwprintf(sg[n].t, 16, L"%d", g_bat[b].percent); sg[n].t[15] = 0; n++;
+        sg[n].sh = g_batRing ? G_BATTERY + b : 0; sg[n].al = 255; sg[n].c = g_bat[b].percent <= 15 ? RGB(235,70,70) : g_bat[b].percent <= 30 ? RGB(235,155,35) : fg;
+        _snwprintf(sg[n].t, 16, g_batRing ? L"%d" : L"%d%%", g_bat[b].percent); sg[n].t[15] = 0; n++;
     }
 
     wchar_t sig[480]; int p = _snwprintf(sig, 480, L"%d|%d|%d|%d|%d|%d|", vert ? VW : H, vert, g_dpi, g_light, n, bar->compact);
@@ -2829,6 +2829,7 @@ static void save(void)
 {
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"Mask3", REG_DWORD, &g_mask, sizeof g_mask);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"PeripheralBattery", REG_DWORD, &g_batEnabled, sizeof g_batEnabled);
+    RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"PeripheralBatteryRing", REG_DWORD, &g_batRing, sizeof g_batRing);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"AiMask", REG_DWORD, &g_aiMask, sizeof g_aiMask);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"Interval", REG_DWORD, &g_interval, sizeof g_interval);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"Mode", REG_DWORD, &g_mode, sizeof g_mode);
@@ -2850,6 +2851,8 @@ static void load(void)
     }
     sz = sizeof v;
     if (!RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"PeripheralBattery", RRF_RT_REG_DWORD, NULL, &v, &sz)) g_batEnabled = !!v;
+    sz = sizeof v;
+    if (!RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"PeripheralBatteryRing", RRF_RT_REG_DWORD, NULL, &v, &sz)) g_batRing = !!v;
     sz = sizeof v;
     if (!RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"AiMask", RRF_RT_REG_DWORD, NULL, &v, &sz))
         g_aiMask = v & ((1u << AI_N) - 1);
@@ -3102,6 +3105,7 @@ static void menu(void)
         AppendMenuW(h, MF_STRING | ((g_aiMask >> AI_CLAUDE & 1) ? MF_CHECKED : 0), 400 + AI_CLAUDE, L"Claude usage");
         AppendMenuW(h, MF_STRING | ((g_aiMask >> AI_CHATGPT & 1) ? MF_CHECKED : 0), 400 + AI_CHATGPT, L"ChatGPT usage");
         AppendMenuW(h, MF_STRING | (g_batEnabled ? MF_CHECKED : 0), 410, L"Bluetooth peripheral batteries");
+        AppendMenuW(h, MF_STRING | (g_batRing ? MF_CHECKED : 0), 411, L"  Battery circular gauge");
         if (g_batEnabled) {
             for (int b = 0; b < g_batCount; b++) {
                 wchar_t label[140]; _snwprintf(label, ARRAYSIZE(label), L"  %.95s: %d%%", g_bat[b].name, g_bat[b].percent); label[ARRAYSIZE(label)-1] = 0;
@@ -3177,6 +3181,8 @@ static void menu(void)
         if (RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY L"\\HiddenPeripherals", b->id, REG_DWORD, &hidden, sizeof hidden) == ERROR_SUCCESS) {
             b->hidden = hidden; graph_hide(); refresh(1);
         } else MessageBoxW(g_wnd, L"Could not save the peripheral visibility setting.", APP, MB_ICONWARNING);
+    } else if (cmd == 411) {
+        g_batRing = !g_batRing; graph_hide(); refresh(1); save();
     } else if (cmd == 410) {
         g_batEnabled = !g_batEnabled;
         if (!g_batEnabled && g_batProc) { TerminateProcess(g_batProc, 0); CloseHandle(g_batProc); g_batProc = NULL; g_batCount = 0; }
