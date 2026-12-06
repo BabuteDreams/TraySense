@@ -2697,6 +2697,7 @@ static void schtasks(const wchar_t *args)
 static void task_create(const wchar_t *exe);
 static void task_remove_copy(void);
 static void relaunch_admin(const wchar_t *args);
+static void autover_set(void);
 static int autostart_on(void)
 {
     return reg_dword(L"Task") ||
@@ -2725,6 +2726,7 @@ static void autostart_toggle(void)
     if (!is_admin()) {
         _snwprintf(cmd, MAX_PATH + 4, L"\"%s\"", exe); cmd[MAX_PATH + 3] = 0;
         RegSetKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+        autover_set();
         return;
     }
     task_create(exe);
@@ -2795,6 +2797,53 @@ static void task_create(const wchar_t *exe)
     DeleteFileW(xmlPath);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"Task", REG_DWORD, &one, sizeof one);
+    autover_set();
+}
+
+static void autover_set(void)
+{
+    wchar_t v[16];
+    _snwprintf(v, 16, L"%hs", VERSION); v[15] = 0;
+    RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"AutoVer", REG_SZ, v, (lstrlenW(v) + 1) * sizeof(wchar_t));
+}
+
+static int g_askRefresh;
+
+static void autostart_refresh(void)
+{
+    wchar_t exe[MAX_PATH], cur[16] = L"", cmd[MAX_PATH + 4], have[MAX_PATH + 4];
+    char cv[16];
+    DWORD sz = sizeof cur, n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"AutoVer", RRF_RT_REG_SZ, NULL, cur, &sz);
+    if (!WideCharToMultiByte(CP_ACP, 0, cur, -1, cv, 16, NULL, NULL)) cv[0] = 0;
+    cv[15] = 0;
+    if (cur[0] && ver_cmp(VERSION, cv) <= 0) return;
+    if (reg_dword(L"Task")) {
+        wchar_t dir[MAX_PATH], dst[MAX_PATH];
+        if (!is_admin()) {
+            wchar_t asked[16] = L"", nv[16];
+            DWORD asz = sizeof asked;
+            RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"AutoAsk", RRF_RT_REG_SZ, NULL, asked, &asz);
+            _snwprintf(nv, 16, L"%hs", VERSION); nv[15] = 0;
+            if (lstrcmpW(asked, nv)) g_askRefresh = 1;
+            return;
+        }
+        if (!app_dir(dir)) return;
+        _snwprintf(dst, MAX_PATH, L"%s\\TraySense.exe", dir); dst[MAX_PATH - 1] = 0;
+        if (lstrcmpiW(exe, dst)) {
+            int ok = 0;
+            for (int i = 0; i < 10 && !(ok = copy_self(dst)); i++) Sleep(300);
+            if (!ok) return;
+        }
+    } else {
+        DWORD hs = sizeof have;
+        if (RegGetValueW(HKEY_CURRENT_USER, RUNKEY, APP, RRF_RT_REG_SZ, NULL, have, &hs) != ERROR_SUCCESS) return;
+        _snwprintf(cmd, MAX_PATH + 4, L"\"%s\"", exe); cmd[MAX_PATH + 3] = 0;
+        if (lstrcmpiW(have, cmd))
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+    }
+    autover_set();
 }
 
 static void autostart_migrate(void)
@@ -3022,6 +3071,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_TIMER:
         if (wp == 5) { KillTimer(w, 5); probation_clear(); return 0; }
+        if (wp == 7) {
+            wchar_t nv[16];
+            KillTimer(w, 7);
+            _snwprintf(nv, 16, L"%hs", VERSION); nv[15] = 0;
+            RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"AutoAsk", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
+            if (MessageBoxW(g_wnd, L"Windows still starts your old version of TraySense at login.\n\n"
+                                   L"Replace it with this one? This needs administrator rights once.",
+                            APP, MB_YESNO | MB_ICONQUESTION) == IDYES)
+                relaunch_admin(L"/restart");
+            return 0;
+        }
         if (wp == 6) {
             KillTimer(w, 6);
             MessageBoxW(g_wnd, g_crashNote == 2
@@ -3051,13 +3111,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         wchar_t nv[16];
         _snwprintf(nv, 16, L"%hs", g_newVer); nv[15] = 0;
         if (!lstrcmpW(skip, nv)) return 0;
+        RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"SkipVersion", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
         _snwprintf(m, 300, L"TraySense v%s is available (you have v%hs).\n\nOpen the download page?\n\n"
-                           L"Follow " X_HANDLE L" on X to see what's new.", nv, VERSION);
+                           L"You won't be asked again for this version, it stays in the right click menu.", nv, VERSION);
         m[299] = 0;
         if (MessageBoxW(g_wnd, m, APP, MB_YESNO | MB_ICONINFORMATION) == IDYES)
             open_link(RELEASES);
-        else
-            RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"SkipVersion", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
         return 0;
     }
     case WM_SPEEDDONE:
@@ -3164,6 +3223,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     }
     pio_init();
     autostart_migrate();
+    autostart_refresh();
 
     WNDCLASSW wc; ZeroMemory(&wc, sizeof wc);
     wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = APP;
@@ -3191,6 +3251,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     SetTimer(g_wnd, 4, 90000, NULL);
     SetTimer(g_wnd, 5, 45000, NULL);
     if (g_crashNote) SetTimer(g_wnd, 6, 3000, NULL);
+    if (g_askRefresh) SetTimer(g_wnd, 7, 5000, NULL);
     SetTimer(g_wnd, 2, 24u * 60 * 60 * 1000, NULL);
     HANDLE th = CreateThread(NULL, 1024 * 1024, sampler, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     refresh(1);
