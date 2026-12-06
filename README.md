@@ -10,7 +10,7 @@ Small system monitor that sits on the Windows taskbar next to the tray. Shows CP
 
 It's one C file using plain Win32, so the exe is around 100 KB and it uses a 1-3 MB of RAM at max. It only redraws when a number changes and it stops polling when the screen is off.
 
-Works on Windows 10 and 11.
+Works on Windows 10 and 11. There's also a Linux version for KDE, GNOME and XFCE, see [linux/](linux/).
 
 Made by [@DMQ8_2](https://x.com/DMQ8_2), follow for updates and new features.
 
@@ -20,10 +20,12 @@ Temps are white when normal, orange when elevated and red when extremely high. F
 
 ## Extras
 
-All off by default, turn them on from the right click menu:
+All off by default, turn them on from right click > More readings:
 
 - CPU and GPU power draw (GPU shows watts on NVIDIA and AMD, TDP % on others)
 - GPU core clock and VRAM clock
+- GPU fan speed (rpm, or % if the card only reports that)
+- Laptop battery % and how many watts it's charging or draining
 - Storage utilization (how busy your Windows drive is)
 - VRAM usage
 
@@ -34,6 +36,7 @@ Other stuff:
 - Works on every monitor (right click > Show on) and on vertical taskbars
 - One click internet speed test (right click > Run speed test), the result shows right on the taskbar
 - Tells you when there's a new version, you download it yourself
+- If a reading ever crashes it, TraySense turns that reading off on the next start instead of crashing again
 
 ## Usage
 
