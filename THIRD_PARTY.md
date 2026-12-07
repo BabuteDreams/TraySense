@@ -8,3 +8,5 @@ IntelMSR.bin sha256: `5bfda87500160076158befc77300f81a388d72b11df2c794a3939ebe66
 AMDFamily17.bin sha256: `099dc01d6db97ea997fec4a461e191cc64b9d7ce47c9d2153c451c56c2adcf50`
 
 the PawnIO driver itself isn't included. the app downloads PawnIO_setup.exe 2.2.0 from the official github release when you turn on cpu temp and only runs it if the sha256 matches `1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032`.
+
+the linux version in `linux/` started as [TraySense-Linux](https://github.com/m0uz00/TraySense-Linux) by m0uz00, used with permission and released here under the same license as the rest of TraySense.
