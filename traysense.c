@@ -160,26 +160,30 @@ static int app_dir(wchar_t *out)
 
 #define APP      L"TraySense"
 #define REGKEY   L"Software\\TraySense"
-#define VERSION  "1.2"
+#define VERSION  "1.3"
 #define RELEASES L"https://github.com/DMTWEAKS/traysense/releases/latest"
 #define X_HANDLE L"@DMQ8_2"
 #define X_URL    L"https://x.com/DMQ8_2"
 #define RUNKEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define WM_TRAY  (WM_APP + 1)
 
-enum { M_CPU, M_CPUT, M_RAM, M_GPU, M_GPUT, M_VRAM, M_DISKT, M_CPUW, M_GPUW, M_DISKA, M_GPUCLK, M_MEMCLK, M_N };
+enum { M_CPU, M_CPUT, M_RAM, M_GPU, M_GPUT, M_VRAM, M_DISKT, M_CPUW, M_GPUW, M_DISKA, M_GPUCLK, M_MEMCLK,
+       M_FAN, M_BAT, M_BATW, M_N };
 #define M_TRAYN (M_DISKT + 1)
+#define M_DEFAULT (((1u << M_TRAYN) - 1) & ~(1u << M_VRAM))
 static const wchar_t *NAMES[M_N] = { L"CPU usage", L"CPU temperature", L"RAM usage",
                                      L"GPU usage", L"GPU temperature", L"VRAM usage", L"SSD temperature",
                                      L"CPU power", L"GPU power", L"Storage utilization",
-                                     L"GPU clock", L"VRAM clock" };
+                                     L"GPU clock", L"VRAM clock", L"GPU fan speed",
+                                     L"Battery", L"Battery charge / drain" };
 
 static const COLORREF COL_D[M_N] = { RGB(80,190,255), 0, RGB(185,145,255), RGB(118,215,90), 0, RGB(118,215,90), 0 };
 static const COLORREF COL_L[M_N] = { RGB(0,100,180),  0, RGB(110,60,200),  RGB(35,135,30),  0, RGB(35,135,30), 0 };
 
 static HWND     g_wnd;
 static UINT     g_taskbarCreated, g_msgQuit;
-static DWORD    g_mask = ((1u << M_TRAYN) - 1) & ~(1u << M_VRAM), g_interval = 2000;
+static DWORD    g_mask = M_DEFAULT, g_interval = 2000;
+static int      g_batCharging, g_fanPct, g_safeGpu;
 static double   g_val[M_N];
 static int      g_ok[M_N], g_shown[M_N], g_size, g_light;
 static wchar_t  g_txt[M_N][4];
@@ -188,7 +192,7 @@ static wchar_t  g_gpuName[64];
 static double   g_ramUsed, g_ramTotal, g_vramUsed;
 
 static PDH_HQUERY   g_q;
-static PDH_HCOUNTER g_cTherm, g_cEng, g_cMem, g_cDisk;
+static PDH_HCOUNTER g_cTherm, g_cEng, g_cMem, g_cDisk, g_cUtil;
 static BYTE        *g_buf;
 static DWORD        g_bufSz;
 
@@ -220,6 +224,11 @@ static PFN_NVENERGY pNvEnergy;
 static PFN_NVFIELDS pNvFields;
 typedef int (*PFN_NVCLOCK)(void *, int, unsigned *);
 static PFN_NVCLOCK pNvClock;
+typedef struct { unsigned version, fan, speed; } NV_FANRPM;
+typedef int (*PFN_NVFANRPM)(void *, NV_FANRPM *);
+typedef int (*PFN_NVFANPCT)(void *, unsigned *);
+static PFN_NVFANRPM pNvFanRpm;
+static PFN_NVFANPCT pNvFanPct;
 static unsigned    g_nvField;
 static UINT       g_gpuVendor;
 static int        g_gpuPowerPct, g_kmtPower;
@@ -230,7 +239,13 @@ typedef void *(__stdcall *ADL_MALLOC)(int);
 typedef int (*T_ADL2_Create)(ADL_MALLOC, int, void **);
 typedef int (*T_ADL2_Count)(void *, int *);
 typedef int (*T_ADL2_PMLog)(void *, int, ADL_PMLOG *);
+#define ADL_GFX_CLOCK   1
+#define ADL_MEM_CLOCK   2
+#define ADL_TEMP_EDGE   8
+#define ADL_FAN_RPM     14
+#define ADL_FAN_PCT     15
 #define ADL_ASIC_POWER  23
+#define ADL_TEMP_HOT    27
 #define ADL_BOARD_POWER 73
 static T_ADL2_PMLog pAdlPMLog;
 static void *g_adl;
@@ -263,6 +278,39 @@ static void read_ram(void)
     g_ramUsed  = (m.ullTotalPhys - m.ullAvailPhys) / 1073741824.0;
     g_val[M_RAM] = 100.0 * (double)(m.ullTotalPhys - m.ullAvailPhys) / (double)m.ullTotalPhys;
     g_ok[M_RAM] = 1;
+}
+
+static int g_hasBattery;
+
+static void read_battery(void)
+{
+    typedef LONG (WINAPI *CNPI)(int, void *, ULONG, void *, ULONG);
+    static CNPI cnpi;
+    static int tried;
+    SYSTEM_POWER_STATUS s;
+    g_ok[M_BAT] = g_ok[M_BATW] = 0;
+    if (!GetSystemPowerStatus(&s) || (s.BatteryFlag & 128) || s.BatteryFlag == 255 || s.BatteryLifePercent > 100) {
+        g_hasBattery = 0;
+        return;
+    }
+    g_hasBattery = 1;
+    g_val[M_BAT] = s.BatteryLifePercent;
+    g_ok[M_BAT] = 1;
+    g_batCharging = s.ACLineStatus == 1;
+    if (!(g_mask & (1u << M_BATW))) return;
+    if (!tried) {
+        HMODULE m = sysdll(L"powrprof.dll");
+        cnpi = m ? (CNPI)(void *)GetProcAddress(m, "CallNtPowerInformation") : NULL;
+        tried = 1;
+    }
+    SYSTEM_BATTERY_STATE b;
+    ZeroMemory(&b, sizeof b);
+    if (!cnpi || cnpi(SystemBatteryState, NULL, 0, &b, sizeof b) != 0 || !b.BatteryPresent) return;
+    LONG rate = (LONG)b.Rate;
+    if (rate == (LONG)0x80000000 || rate < -500000 || rate > 500000) return;
+    g_batCharging = rate > 0 || (rate == 0 && b.AcOnLine);
+    g_val[M_BATW] = (rate < 0 ? -rate : rate) / 1000.0;
+    g_ok[M_BATW] = 1;
 }
 
 static PDH_FMT_COUNTERVALUE_ITEM_W *pdh_items(PDH_HCOUNTER c, DWORD *n)
@@ -376,13 +424,23 @@ static void init_adl(void)
         pAdlPMLog = NULL;
         return;
     }
-    double w;
+    static const int want[] = { ADL_BOARD_POWER, ADL_ASIC_POWER, ADL_TEMP_EDGE, ADL_TEMP_HOT, ADL_GFX_CLOCK, ADL_FAN_RPM };
     for (int i = 0; i < n && i < 64; i++) {
         g_adlIndex = i;
-        if (adl_power(&log, &w)) return;
+        if (!adl_query(&log)) continue;
+        for (int k = 0; k < (int)(sizeof want / sizeof *want); k++)
+            if (log.sensors[want[k]].supported) return;
     }
     g_adlIndex = -1;
     pAdlPMLog = NULL;
+}
+
+static int adl_sensor(int id, double *v)
+{
+    static ADL_PMLOG log;
+    if (!adl_query(&log) || !log.sensors[id].supported) return 0;
+    *v = log.sensors[id].value;
+    return 1;
 }
 
 static int kmt_perf(KMT_PERF *p)
@@ -406,8 +464,32 @@ static void read_gpu_temp(void)
     double t; unsigned nt;
     g_ok[M_GPUT] = 0;
     if (kmt_temp(&t)) { g_val[M_GPUT] = t; g_ok[M_GPUT] = 1; }
-    else if (pNvTemp && pNvTemp(g_nvDev, 0, &nt) == 0) { g_val[M_GPUT] = nt; g_ok[M_GPUT] = 1; }
+    else if (pNvTemp && pNvTemp(g_nvDev, 0, &nt) == 0 && nt > 0 && nt < 150) { g_val[M_GPUT] = nt; g_ok[M_GPUT] = 1; }
+    else if ((adl_sensor(ADL_TEMP_EDGE, &t) || adl_sensor(ADL_TEMP_HOT, &t)) && t > 0 && t < 150) {
+        g_val[M_GPUT] = t; g_ok[M_GPUT] = 1;
+    }
 }
+
+static void read_gpu_fan(void)
+{
+    double v;
+    NV_FANRPM r;
+    unsigned pct;
+    KMT_PERF p;
+    g_ok[M_FAN] = 0;
+    g_fanPct = 0;
+    if (adl_sensor(ADL_FAN_RPM, &v) && v >= 0 && v < 20000) { g_val[M_FAN] = v; g_ok[M_FAN] = 1; return; }
+    if (pNvFanRpm) {
+        ZeroMemory(&r, sizeof r);
+        r.version = (unsigned)sizeof r | (1u << 24);
+        if (pNvFanRpm(g_nvDev, &r) == 0 && r.speed < 20000) { g_val[M_FAN] = r.speed; g_ok[M_FAN] = 1; return; }
+    }
+    if (kmt_perf(&p) && p.FanRPM > 0 && p.FanRPM < 20000) { g_val[M_FAN] = p.FanRPM; g_ok[M_FAN] = 1; return; }
+    if (adl_sensor(ADL_FAN_PCT, &v) && v >= 0 && v <= 100) { g_val[M_FAN] = v; g_fanPct = 1; g_ok[M_FAN] = 1; return; }
+    if (pNvFanPct && pNvFanPct(g_nvDev, &pct) == 0 && pct <= 100) { g_val[M_FAN] = pct; g_fanPct = 1; g_ok[M_FAN] = 1; }
+}
+
+static int g_fanOK;
 
 typedef struct { int Version; WCHAR Name[MAX_PATH]; } KMT_UMD;
 #define KMTQAITYPE_UMDRIVERNAME 1
@@ -454,6 +536,16 @@ static void init_nvml(void)
     if (hnd(0, &g_nvDev) != 0) return;
     pNvTemp = tp;
     pNvClock = (PFN_NVCLOCK)(void *)GetProcAddress(nv, "nvmlDeviceGetClockInfo");
+    {
+        NV_FANRPM r;
+        unsigned pct;
+        pNvFanRpm = (PFN_NVFANRPM)(void *)GetProcAddress(nv, "nvmlDeviceGetFanSpeedRPM");
+        ZeroMemory(&r, sizeof r);
+        r.version = (unsigned)sizeof r | (1u << 24);
+        if (pNvFanRpm && pNvFanRpm(g_nvDev, &r) != 0) pNvFanRpm = NULL;
+        pNvFanPct = (PFN_NVFANPCT)(void *)GetProcAddress(nv, "nvmlDeviceGetFanSpeed");
+        if (pNvFanPct && pNvFanPct(g_nvDev, &pct) != 0) pNvFanPct = NULL;
+    }
     unsigned mw;
     unsigned long long mj;
     pNvPower = (PFN_NVPOWER)(void *)GetProcAddress(nv, "nvmlDeviceGetPowerUsage");
@@ -508,9 +600,14 @@ static void init_gpu(void)
 
     double t;
     KMT_PERF kp;
-    g_kmtPower = kmt_perf(&kp) && kp.Power > 0;
-    if (g_gpuVendor == 0x1002) init_adl();
-    if (!kmt_temp(&t) || g_gpuVendor == 0x10DE) init_nvml();
+    int kok = kmt_perf(&kp);
+    g_kmtPower = kok && kp.Power > 0;
+    if (!g_safeGpu) {
+        if (g_gpuVendor == 0x1002) init_adl();
+        if (!kmt_temp(&t) || g_gpuVendor == 0x10DE) init_nvml();
+    }
+    g_fanOK = (kok && kp.FanRPM > 0) || pNvFanRpm || pNvFanPct ||
+              adl_sensor(ADL_FAN_RPM, &t) || adl_sensor(ADL_FAN_PCT, &t);
 }
 
 #define IOCTL_PIO_LOAD 0xA1B22084u
@@ -518,7 +615,29 @@ static void init_gpu(void)
 enum { PIO_UNTRIED, PIO_OK, PIO_NODRIVER, PIO_NOMODULE, PIO_NOADMIN, PIO_FAILED, PIO_UNSUPPORTED };
 static int              g_pioState;
 static HANDLE           g_pio = INVALID_HANDLE_VALUE, g_pciMutex;
-static int              g_cpuVendor, g_tjmax;
+static int              g_cpuVendor, g_tjmax, g_tctlOff;
+
+static int amd_tctl_offset(void)
+{
+    static const struct { const char *id; int off; } t[] = {
+        { "1600X", 20 }, { "1700X", 20 }, { "1800X", 20 }, { "2700X", 10 },
+        { "Threadripper 19", 27 }, { "Threadripper 29", 27 },
+    };
+    unsigned r[12];
+    char brand[49];
+    for (unsigned i = 0; i < 3; i++) {
+#ifdef _MSC_VER
+        __cpuid((int *)&r[i * 4], (int)(0x80000002 + i));
+#else
+        if (!__get_cpuid(0x80000002 + i, &r[i * 4], &r[i * 4 + 1], &r[i * 4 + 2], &r[i * 4 + 3])) return 0;
+#endif
+    }
+    memcpy(brand, r, 48);
+    brand[48] = 0;
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++)
+        if (strstr(brand, t[i].id)) return t[i].off;
+    return 0;
+}
 static CRITICAL_SECTION g_pioCs;
 
 static int pio_exec(const char *fn, ULONGLONG in, ULONGLONG *out)
@@ -566,7 +685,10 @@ static void pio_init(void)
         if (g_cpuVendor == 1) {
             g_tjmax = pio_exec("ioctl_read_msr", 0x1A2, &v) ? (int)((v >> 16) & 0xFF) : 0;
             if (g_tjmax < 60 || g_tjmax > 130) g_tjmax = 100;
-        } else if (!g_pciMutex) g_pciMutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
+        } else {
+            if (!g_pciMutex) g_pciMutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
+            g_tctlOff = amd_tctl_offset();
+        }
     }
     if (g_pioState != PIO_OK) { CloseHandle(g_pio); g_pio = INVALID_HANDLE_VALUE; }
 out:
@@ -587,7 +709,7 @@ static int pio_temp(double *t)
                 if (pio_exec("ioctl_read_smn", 0x00059800, &v)) {
                     double c = ((v >> 21) & 0x7FF) / 8.0;
                     if (v & 0x80000) c -= 49.0;
-                    *t = c; ok = 1;
+                    *t = c - g_tctlOff; ok = 1;
                 }
                 if (g_pciMutex) ReleaseMutex(g_pciMutex);
             }
@@ -726,9 +848,11 @@ static void read_disk(void)
 static void build_query(void)
 {
     if (g_q) { PdhCloseQuery(g_q); g_q = 0; }
-    g_cTherm = g_cEng = g_cMem = g_cDisk = 0;
-    if (!(g_mask & ((1u << M_CPUT) | (1u << M_GPU) | (1u << M_VRAM) | (1u << M_DISKA))) || !load_pdh()) return;
+    g_cTherm = g_cEng = g_cMem = g_cDisk = g_cUtil = 0;
+    if (!(g_mask & ((1u << M_CPU) | (1u << M_CPUT) | (1u << M_GPU) | (1u << M_VRAM) | (1u << M_DISKA))) || !load_pdh()) return;
     if (PdhOpenQueryW(NULL, 0, &g_q) != ERROR_SUCCESS) { g_q = 0; return; }
+    if ((g_mask & (1u << M_CPU)) &&
+        PdhAddEnglishCounterW(g_q, L"\\Processor Information(_Total)\\% Processor Utility", 0, &g_cUtil)) g_cUtil = 0;
     if ((g_mask & (1u << M_CPUT)) && g_pioState != PIO_OK &&
         PdhAddEnglishCounterW(g_q, L"\\Thermal Zone Information(*)\\Temperature", 0, &g_cTherm)) g_cTherm = 0;
     if (g_hasGpu && (g_mask & (1u << M_GPU)) &&
@@ -848,16 +972,31 @@ static void read_disk_activity(void)
     }
 }
 
+static int read_util(void)
+{
+    DWORD n;
+    PDH_FMT_COUNTERVALUE_ITEM_W *it = pdh_items(g_cUtil, &n);
+    if (!it || n < 1 || !good(&it[0])) return 0;
+    double v = it[0].FmtValue.doubleValue;
+    g_val[M_CPU] = v < 0 ? 0 : v > 100 ? 100 : v;
+    g_ok[M_CPU] = 1;
+    return 1;
+}
+
 static void sample(void)
 {
-    if (g_mask & (1u << M_CPU)) read_cpu();
+    int util = 0;
     if (g_mask & (1u << M_RAM)) read_ram();
+    if (g_mask & ((1u << M_BAT) | (1u << M_BATW))) read_battery();
+    if (g_mask & (1u << M_FAN)) read_gpu_fan();
     if (g_q && PdhCollectQueryData(g_q) == ERROR_SUCCESS) {
+        if (g_cUtil)  util = read_util();
         if (g_cTherm) read_therm();
         if (g_cEng)   read_gpu_usage();
         if (g_cMem)   read_vram();
         if (g_cDisk)  read_disk_activity();
     }
+    if ((g_mask & (1u << M_CPU)) && !util) read_cpu();
     if (g_mask & (1u << M_GPUT)) read_gpu_temp();
     if (g_mask & (1u << M_CPUT)) {
         double t = 0;
@@ -1166,7 +1305,7 @@ static double st_phase(int up)
     g_stFirst = 0;
     g_stDeadline = GetTickCount64() + 8000;
     for (int i = 0; i < 4; i++)
-        if ((th[n] = CreateThread(NULL, 64 * 1024, st_worker, up ? (void *)1 : NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) n++;
+        if ((th[n] = CreateThread(NULL, 256 * 1024, st_worker, up ? (void *)1 : NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) n++;
     if (n) WaitForMultipleObjects(n, th, TRUE, 15000);
     for (int i = 0; i < n; i++) CloseHandle(th[i]);
     ULONG64 end = GetTickCount64(), first = (ULONG64)g_stFirst;
@@ -1221,7 +1360,7 @@ static void check_updates(void)
 {
     if (!g_checkUpdates || g_updRunning) return;
     g_updRunning = 1;
-    HANDLE t = CreateThread(NULL, 64 * 1024, upd_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    HANDLE t = CreateThread(NULL, 256 * 1024, upd_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (t) CloseHandle(t);
     else g_updRunning = 0;
 }
@@ -1264,7 +1403,7 @@ static void speed_test(void)
     g_stRunning = 1;
     g_stFailed = 0;
     refresh(0);
-    HANDLE t = CreateThread(NULL, 64 * 1024, st_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    HANDLE t = CreateThread(NULL, 256 * 1024, st_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (t) CloseHandle(t);
     else g_stRunning = 0;
 }
@@ -1317,8 +1456,8 @@ static int   g_dpi = 96;
 static DWORD g_where = SHOW_MAIN, g_pos = POS_TRAY, g_rows = ROWS_AUTO;
 
 typedef struct { int glyph, sh, x, y, w, h, al, f; wchar_t t[16]; COLORREF c; } SEG;
-enum { G_CPU, G_RAM, G_GPU, G_DISK, G_NET, G_CLAUDE, G_CHATGPT, G_BATTERY = 100 };
-#define DRAWN(sh) ((sh) == G_GPU || (sh) == G_NET || (sh) >= G_CLAUDE)
+enum { G_CPU, G_RAM, G_GPU, G_DISK, G_NET, G_BAT, G_CLAUDE, G_CHATGPT, G_BATTERY = 100 };
+#define DRAWN(sh) ((sh) == G_GPU || (sh) == G_NET || (sh) == G_BAT || (sh) >= G_CLAUDE)
 
 static int SC(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -1657,6 +1796,55 @@ static void seg_watts(SEG *s, int m, COLORREF fg)
 {
     s->glyph = 0; s->c = fg; s->al = 255;
     _snwprintf(s->t, 16, L"%dW", (int)(g_val[m] + 0.5)); s->t[15] = 0;
+}
+static void seg_fan(SEG *s, COLORREF fg)
+{
+    s->glyph = 0; s->c = fg; s->al = 255;
+    if (g_fanPct) _snwprintf(s->t, 16, L"%d%%", (int)(g_val[M_FAN] + 0.5));
+    else _snwprintf(s->t, 16, L"%d rpm", (int)(g_val[M_FAN] + 0.5));
+    s->t[15] = 0;
+}
+static void seg_batw(SEG *s, COLORREF fg)
+{
+    double w = g_val[M_BATW];
+    s->glyph = 0; s->c = fg; s->al = 255;
+    if (w < 0.05) lstrcpyW(s->t, L"0W");
+    else if (w < 10) _snwprintf(s->t, 16, L"%c%.1fW", g_batCharging ? L'+' : L'\x2212', w);
+    else _snwprintf(s->t, 16, L"%c%dW", g_batCharging ? L'+' : L'\x2212', (int)(w + 0.5));
+    s->t[15] = 0;
+}
+
+static void draw_bat(HDC dc, int x0, int y0, int sz)
+{
+#define BX(v) (x0 + (int)((v) * sz / 16.0f + 0.5f))
+#define BY(v) (y0 + (int)((v) * sz / 16.0f + 0.5f))
+    int pw = sz / 16; if (pw < 1) pw = 1;
+    HPEN pen = CreatePen(PS_SOLID, pw, RGB(255, 255, 255));
+    HGDIOBJ op = SelectObject(dc, pen), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, BX(1), BY(4.5f), BX(14), BY(11.5f), BX(2) - BX(0), BY(2) - BY(0));
+    RECT nub = { BX(14.5f), BY(6.5f), BX(15.5f), BY(9.5f) };
+    FillRect(dc, &nub, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    double lv = g_ok[M_BAT] ? g_val[M_BAT] / 100.0 : 0;
+    if (lv > 0) {
+        if (lv > 1) lv = 1;
+        RECT f = { BX(2.6f), BY(6.1f), BX(2.6f + 9.8f * (float)lv), BY(9.9f) };
+        if (f.right <= f.left) f.right = f.left + 1;
+        FillRect(dc, &f, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    }
+    if (g_batCharging) {
+        POINT b[] = { { BX(8.6f), BY(3.2f) }, { BX(5.4f), BY(8.6f) }, { BX(7.7f), BY(8.6f) },
+                      { BX(6.9f), BY(12.8f) }, { BX(10.6f), BY(7.2f) }, { BX(8.2f), BY(7.2f) } };
+        HPEN bp = CreatePen(PS_SOLID, pw, RGB(0, 0, 0));
+        SelectObject(dc, bp);
+        SelectObject(dc, GetStockObject(WHITE_BRUSH));
+        Polygon(dc, b, 6);
+        SelectObject(dc, pen);
+        DeleteObject(bp);
+    }
+    SelectObject(dc, op); SelectObject(dc, obr);
+    DeleteObject(pen);
+#undef BX
+#undef BY
 }
 
 /* Embedded helpers are extracted into a new per-process temporary directory.
@@ -2213,7 +2401,8 @@ static void bar_draw(int force)
     }
     int gpuT = (g_mask & (1u << M_GPUT)) && g_ok[M_GPUT], gpuW = (g_mask & (1u << M_GPUW)) && g_ok[M_GPUW];
     int gpuC = (g_mask & (1u << M_GPUCLK)) && g_ok[M_GPUCLK], memC = (g_mask & (1u << M_MEMCLK)) && g_ok[M_MEMCLK];
-    if ((g_mask & ((1u << M_GPU) | (1u << M_VRAM))) || gpuT || gpuW || gpuC || memC) {
+    int fan = (g_mask & (1u << M_FAN)) && g_ok[M_FAN];
+    if ((g_mask & ((1u << M_GPU) | (1u << M_VRAM))) || gpuT || gpuW || gpuC || memC || fan) {
         sg[n].glyph = 1; sg[n].sh = G_GPU; n++;
         if (g_mask & (1u << M_GPU)) seg_pct(&sg[n++], M_GPU, fg);
         if (gpuT) seg_temp(&sg[n++], M_GPUT, fg);
@@ -2229,6 +2418,10 @@ static void bar_draw(int force)
         if (memC) {
             seg_label(&sg[n++], L"Mem", fg);
             seg_mhz(&sg[n++], M_MEMCLK, fg);
+        }
+        if (fan) {
+            seg_label(&sg[n++], L"Fan", fg);
+            seg_fan(&sg[n++], fg);
         }
     }
     if (g_stRunning || GetTickCount64() < g_stShowUntil) {
@@ -2248,6 +2441,16 @@ static void bar_draw(int force)
         if (diskA) seg_pct(&sg[n++], M_DISKA, fg);
         if (diskT) seg_temp(&sg[n++], M_DISKT, fg);
     }
+    int bat = (g_mask & (1u << M_BAT)) && g_ok[M_BAT], batW = (g_mask & (1u << M_BATW)) && g_ok[M_BATW];
+    if (bat || batW) {
+        sg[n].glyph = 1; sg[n].sh = G_BAT; n++;
+        if (bat) {
+            seg_pct(&sg[n++], M_BAT, fg);
+            if (!g_batCharging && g_val[M_BAT] <= 15) sg[n - 1].c = g_light ? RGB(200, 25, 25) : RGB(255, 75, 65);
+        }
+        if (batW) seg_batw(&sg[n++], fg);
+    }
+
     for (int a = 0; a < AI_N; a++) {
         if (!(g_aiMask >> a & 1)) continue;
         sg[n].glyph = 1; sg[n].sh = G_CLAUDE + a; n++;
@@ -2261,7 +2464,8 @@ static void bar_draw(int force)
         _snwprintf(sg[n].t, 16, g_batRing ? L"%d" : L"%d%%", g_bat[b].percent); sg[n].t[15] = 0; n++;
     }
 
-    wchar_t sig[480]; int p = _snwprintf(sig, 480, L"%d|%d|%d|%d|%d|%d|", vert ? VW : H, vert, g_dpi, g_light, n, bar->compact);
+    wchar_t sig[480]; int p = _snwprintf(sig, 480, L"%d|%d|%d|%d|%d|%d|%d|", vert ? VW : H, vert, g_dpi, g_light, n, bar->compact,
+                                         bat || batW ? (int)g_val[M_BAT] + 1000 * g_batCharging : -1);
     for (int i = 0; i < n && p > 0 && p < 450; i++)
         if (!sg[i].glyph) p += _snwprintf(sig + p, 480 - p, L"%s%06X|", sg[i].t, (unsigned)sg[i].c);
         else if (sg[i].sh >= G_BATTERY && sg[i].sh < G_BATTERY + g_batCount) p += _snwprintf(sig + p, 480 - p, L"b%d|", g_bat[sg[i].sh - G_BATTERY].kind);
@@ -2330,6 +2534,7 @@ static void bar_draw(int force)
         if (sg[i].glyph && sg[i].sh == G_GPU) draw_gpu(mdc, sg[i].x, sg[i].y, sg[i].w);
         else if (sg[i].glyph && sg[i].sh == G_NET) draw_net(mdc, sg[i].x, sg[i].y, sg[i].w);
         else if (sg[i].glyph && sg[i].sh >= G_BATTERY && sg[i].sh < G_BATTERY + g_batCount) draw_battery_device(mdc, sg[i].x, sg[i].y, sg[i].w, g_bat[sg[i].sh - G_BATTERY].kind);
+        else if (sg[i].glyph && sg[i].sh == G_BAT) draw_bat(mdc, sg[i].x, sg[i].y, sg[i].w);
     SelectObject(mdc, bar->ico ? bar->ico : bar->font);
     for (int i = 0; i < n; i++) {
         if (!sg[i].glyph || DRAWN(sg[i].sh) || !bar->icoOK[sg[i].sh]) continue;
@@ -2408,7 +2613,7 @@ static void hist_push(void)
     if (g_hcount < HIST) g_hcount++;
 }
 
-enum { K_PCT, K_TEMP, K_WATT, K_MHZ };
+enum { K_PCT, K_TEMP, K_WATT, K_MHZ, K_RPM };
 typedef struct { int m, kind; const wchar_t *name; COLORREF col; } SERIES;
 
 static int group_series(int gid, SERIES *o)
@@ -2429,6 +2634,10 @@ static int group_series(int gid, SERIES *o)
         ADD(M_GPUCLK, K_MHZ, L"GPU clock", clk);
         ADD(M_VRAM, K_PCT, L"VRAM usage", RGB(118, 215, 90));
         ADD(M_MEMCLK, K_MHZ, L"VRAM clock", clk);
+        ADD(M_FAN, g_fanPct ? K_PCT : K_RPM, L"GPU fan", RGB(120, 180, 240));
+    } else if (gid == G_BAT) {
+        ADD(M_BAT, K_PCT, L"Battery", RGB(118, 215, 90));
+        ADD(M_BATW, K_WATT, g_batCharging ? L"Charging" : L"Drain", pw);
     } else if (gid == G_DISK) {
         ADD(M_DISKA, K_PCT, L"Storage utilization", RGB(150, 170, 255));
         ADD(M_DISKT, K_TEMP, L"SSD temperature", hot);
@@ -2442,7 +2651,8 @@ static void value_text(const SERIES *sr, double v, wchar_t *t)
     switch (sr->kind) {
     case K_PCT:  _snwprintf(t, 24, L"%d%%", (int)(v + 0.5)); break;
     case K_TEMP: _snwprintf(t, 24, L"%d\x00B0" L"C", (int)(v + 0.5)); break;
-    case K_WATT: _snwprintf(t, 24, L"%d W", (int)(v + 0.5)); break;
+    case K_WATT: if (v < 10) _snwprintf(t, 24, L"%.1f W", v); else _snwprintf(t, 24, L"%d W", (int)(v + 0.5)); break;
+    case K_RPM:  _snwprintf(t, 24, L"%d rpm", (int)(v + 0.5)); break;
     default:     _snwprintf(t, 24, L"%d MHz", (int)(v + 0.5)); break;
     }
     t[23] = 0;
@@ -2906,6 +3116,68 @@ static DWORD reg_dword(const wchar_t *name)
     RegGetValueW(HKEY_CURRENT_USER, REGKEY, name, RRF_RT_REG_DWORD, NULL, &v, &sz);
     return v;
 }
+
+static void reg_set(const wchar_t *name, DWORD v)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, name, REG_DWORD, &v, sizeof v);
+}
+
+#define PROBE_START 0x80000000u
+static DWORD g_probation;
+static int   g_crashNote;
+
+static void probation(DWORD bits)
+{
+    g_probation |= bits;
+    reg_set(L"Probation", g_probation);
+    if (g_wnd) SetTimer(g_wnd, 5, 45000, NULL);
+}
+
+static void probation_clear(void)
+{
+    if (!g_probation) return;
+    g_probation = 0;
+    reg_set(L"Probation", 0);
+    reg_set(L"Crashes", 0);
+}
+
+static void crash_check(void)
+{
+    DWORD p = reg_dword(L"Probation");
+    g_safeGpu = reg_dword(L"SafeGpu") != 0;
+    if (!p) return;
+    DWORD c = reg_dword(L"Crashes") + 1;
+    reg_set(L"Crashes", c);
+    g_mask &= ~(p & ~PROBE_START);
+    g_crashNote = 1;
+    if (p & PROBE_START) {
+        g_mask &= M_DEFAULT;
+        if (c >= 2 && !g_safeGpu) {
+            g_safeGpu = 1;
+            reg_set(L"SafeGpu", 1);
+            g_crashNote = 2;
+        }
+    }
+    if (!(g_mask & ((1u << M_N) - 1))) g_mask = M_DEFAULT;
+    reg_set(L"Probation", 0);
+    save();
+}
+
+static void restart_self(void)
+{
+    wchar_t exe[MAX_PATH + 2], cmd[MAX_PATH + 16];
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    _snwprintf(cmd, MAX_PATH + 16, L"\"%s\" /restart", exe);
+    cmd[MAX_PATH + 15] = 0;
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        DestroyWindow(g_wnd);
+    }
+}
 static void schtasks(const wchar_t *args)
 {
     wchar_t app[MAX_PATH], cmd[MAX_PATH * 2 + 64];
@@ -2921,6 +3193,7 @@ static void schtasks(const wchar_t *args)
 static void task_create(const wchar_t *exe);
 static void task_remove_copy(void);
 static void relaunch_admin(const wchar_t *args);
+static void autover_set(void);
 static int autostart_on(void)
 {
     return reg_dword(L"Task") ||
@@ -2949,6 +3222,7 @@ static void autostart_toggle(void)
     if (!is_admin()) {
         _snwprintf(cmd, MAX_PATH + 4, L"\"%s\"", exe); cmd[MAX_PATH + 3] = 0;
         RegSetKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+        autover_set();
         return;
     }
     task_create(exe);
@@ -3019,6 +3293,53 @@ static void task_create(const wchar_t *exe)
     DeleteFileW(xmlPath);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP);
     RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"Task", REG_DWORD, &one, sizeof one);
+    autover_set();
+}
+
+static void autover_set(void)
+{
+    wchar_t v[16];
+    _snwprintf(v, 16, L"%hs", VERSION); v[15] = 0;
+    RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"AutoVer", REG_SZ, v, (lstrlenW(v) + 1) * sizeof(wchar_t));
+}
+
+static int g_askRefresh;
+
+static void autostart_refresh(void)
+{
+    wchar_t exe[MAX_PATH], cur[16] = L"", cmd[MAX_PATH + 4], have[MAX_PATH + 4];
+    char cv[16];
+    DWORD sz = sizeof cur, n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"AutoVer", RRF_RT_REG_SZ, NULL, cur, &sz);
+    if (!WideCharToMultiByte(CP_ACP, 0, cur, -1, cv, 16, NULL, NULL)) cv[0] = 0;
+    cv[15] = 0;
+    if (cur[0] && ver_cmp(VERSION, cv) <= 0) return;
+    if (reg_dword(L"Task")) {
+        wchar_t dir[MAX_PATH], dst[MAX_PATH];
+        if (!is_admin()) {
+            wchar_t asked[16] = L"", nv[16];
+            DWORD asz = sizeof asked;
+            RegGetValueW(HKEY_CURRENT_USER, REGKEY, L"AutoAsk", RRF_RT_REG_SZ, NULL, asked, &asz);
+            _snwprintf(nv, 16, L"%hs", VERSION); nv[15] = 0;
+            if (lstrcmpW(asked, nv)) g_askRefresh = 1;
+            return;
+        }
+        if (!app_dir(dir)) return;
+        _snwprintf(dst, MAX_PATH, L"%s\\TraySense.exe", dir); dst[MAX_PATH - 1] = 0;
+        if (lstrcmpiW(exe, dst)) {
+            int ok = 0;
+            for (int i = 0; i < 10 && !(ok = copy_self(dst)); i++) Sleep(300);
+            if (!ok) return;
+        }
+    } else {
+        DWORD hs = sizeof have;
+        if (RegGetValueW(HKEY_CURRENT_USER, RUNKEY, APP, RRF_RT_REG_SZ, NULL, have, &hs) != ERROR_SUCCESS) return;
+        _snwprintf(cmd, MAX_PATH + 4, L"\"%s\"", exe); cmd[MAX_PATH + 3] = 0;
+        if (lstrcmpiW(have, cmd))
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+    }
+    autover_set();
 }
 
 static void autostart_migrate(void)
@@ -3087,19 +3408,25 @@ static void menu(void)
         AppendMenuW(h, MF_STRING, 380, u);
         AppendMenuW(h, MF_SEPARATOR, 0, NULL);
     }
+    HMENU more = g_mode == MODE_TRAY ? NULL : CreatePopupMenu();
     for (int m = 0; m < M_N; m++) {
         wchar_t lbl[80];
+        HMENU dst = m < M_TRAYN ? h : more;
+        if (!dst) continue;
         lstrcpyW(lbl, NAMES[m]);
-        if (m >= M_TRAYN && g_mode == MODE_TRAY) continue;
+        const wchar_t *no = NULL;
         if (m == M_CPUT && g_pioState == PIO_OK) lstrcatW(lbl, L"  (CPU sensor)");
         else if (m == M_CPUW && g_pioState != PIO_OK) lstrcatW(lbl, L"  (needs CPU sensor)");
-        else if (m == M_GPUW && !pNvPower && !pNvEnergy && !pNvFields && !pAdlPMLog && !g_kmtPower) {
-            lstrcatW(lbl, L"  (not supported by this GPU)");
-            AppendMenuW(h, MF_STRING | MF_GRAYED, 100 + m, lbl);
+        else if (m == M_GPUW && !pNvPower && !pNvEnergy && !pNvFields && !pAdlPMLog && !g_kmtPower) no = L"  (not supported by this GPU)";
+        else if (m == M_FAN && !g_fanOK) no = L"  (not supported by this GPU)";
+        else if ((m == M_BAT || m == M_BATW) && !g_hasBattery) no = L"  (no battery)";
+        else if ((m == M_CPUT || m == M_GPUT || m == M_DISKT) && (g_mask >> m & 1) && !g_ok[m]) lstrcatW(lbl, L"  (no sensor found)");
+        if (no && !(g_mask >> m & 1)) {
+            lstrcatW(lbl, no);
+            AppendMenuW(dst, MF_STRING | MF_GRAYED, 100 + m, lbl);
             continue;
         }
-        else if ((m == M_CPUT || m == M_GPUT || m == M_DISKT) && (g_mask >> m & 1) && !g_ok[m]) lstrcatW(lbl, L"  (no sensor found)");
-        AppendMenuW(h, MF_STRING | ((g_mask >> m & 1) ? MF_CHECKED : 0), 100 + m, lbl);
+        AppendMenuW(dst, MF_STRING | ((g_mask >> m & 1) ? MF_CHECKED : 0), 100 + m, lbl);
     }
     if (g_mode == MODE_BAR) {
         AppendMenuW(h, MF_STRING | ((g_aiMask >> AI_CLAUDE & 1) ? MF_CHECKED : 0), 400 + AI_CLAUDE, L"Claude usage");
@@ -3116,6 +3443,7 @@ static void menu(void)
             else if (!g_batCount) AppendMenuW(h, MF_STRING | MF_GRAYED, 0, L"  No battery readings available");
         }
     }
+    if (more) AppendMenuW(h, MF_POPUP, (UINT_PTR)more, L"More readings");
     if (g_stRunning) AppendMenuW(h, MF_STRING | MF_GRAYED, 370, L"Speed test running...");
     else if (g_stDown > 0) {
         wchar_t st[96], a[32], b[32];
@@ -3157,6 +3485,7 @@ static void menu(void)
     AppendMenuW(h, MF_STRING | (autostart_on() ? MF_CHECKED : 0), 300, L"Start with Windows");
     AppendMenuW(h, MF_STRING | (g_checkUpdates ? MF_CHECKED : 0), 381, L"Check for updates");
     AppendMenuW(h, MF_SEPARATOR, 0, NULL);
+    if (g_safeGpu) AppendMenuW(h, MF_STRING, 395, L"Turn NVIDIA / AMD sensors back on");
     AppendMenuW(h, MF_STRING, 390, L"Follow " X_HANDLE L" on X");
     AppendMenuW(h, MF_STRING, 399, L"Exit");
 
@@ -3170,6 +3499,7 @@ static void menu(void)
         DWORD nm = g_mask ^ (1u << (cmd - 100));
         if (!nm) return;
         g_mask = nm;
+        if (nm >> (cmd - 100) & 1) probation(1u << (cmd - 100));
         if (cmd - 100 == M_CPUW && (nm >> M_CPUW & 1) && g_pioState != PIO_OK) cpu_temp_setup(0);
         InterlockedExchange(&g_rebuild, 1);
         SetEvent(g_wake);
@@ -3214,6 +3544,7 @@ static void menu(void)
     else if (cmd == 370) speed_test();
     else if (cmd == 380) open_link(RELEASES);
     else if (cmd == 390) open_link(X_URL);
+    else if (cmd == 395) { reg_set(L"SafeGpu", 0); restart_self(); }
     else if (cmd == 381) { g_checkUpdates = !g_checkUpdates; save(); if (g_checkUpdates) check_updates(); }
     else if (cmd == 320) cpu_temp_setup(0);
     else if (cmd == 399) DestroyWindow(g_wnd);
@@ -3266,7 +3597,31 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         refresh(0);
         if (g_graphBar) graph_draw();
         return 0;
+    case WM_ENDSESSION:
+        if (wp) probation_clear();
+        return 0;
     case WM_TIMER:
+        if (wp == 5) { KillTimer(w, 5); probation_clear(); return 0; }
+        if (wp == 7) {
+            wchar_t nv[16];
+            KillTimer(w, 7);
+            _snwprintf(nv, 16, L"%hs", VERSION); nv[15] = 0;
+            RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"AutoAsk", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
+            if (MessageBoxW(g_wnd, L"Windows still starts your old version of TraySense at login.\n\n"
+                                   L"Replace it with this one? This needs administrator rights once.",
+                            APP, MB_YESNO | MB_ICONQUESTION) == IDYES)
+                relaunch_admin(L"/restart");
+            return 0;
+        }
+        if (wp == 6) {
+            KillTimer(w, 6);
+            MessageBoxW(g_wnd, g_crashNote == 2
+                ? L"TraySense closed unexpectedly again, so it now skips the NVIDIA / AMD driver sensors. "
+                  L"CPU, RAM and most GPU readings still work.\n\nYou can try them again from the right-click menu."
+                : L"TraySense closed unexpectedly last time, so the readings that were just turned on are off again.\n\n"
+                  L"You can turn them back on from the right-click menu.", APP, MB_ICONINFORMATION);
+            return 0;
+        }
         if (wp == 4) {
             DWORD one = 1;
             KillTimer(w, 4);
@@ -3287,13 +3642,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         wchar_t nv[16];
         _snwprintf(nv, 16, L"%hs", g_newVer); nv[15] = 0;
         if (!lstrcmpW(skip, nv)) return 0;
+        RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"SkipVersion", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
         _snwprintf(m, 300, L"TraySense v%s is available (you have v%hs).\n\nOpen the download page?\n\n"
-                           L"Follow " X_HANDLE L" on X to see what's new.", nv, VERSION);
+                           L"You won't be asked again for this version, it stays in the right click menu.", nv, VERSION);
         m[299] = 0;
         if (MessageBoxW(g_wnd, m, APP, MB_YESNO | MB_ICONINFORMATION) == IDYES)
             open_link(RELEASES);
-        else
-            RegSetKeyValueW(HKEY_CURRENT_USER, REGKEY, L"SkipVersion", REG_SZ, nv, (lstrlenW(nv) + 1) * sizeof(wchar_t));
         return 0;
     }
     case WM_SPEEDDONE:
@@ -3342,6 +3696,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         app_tray(NIM_DELETE);
         if (g_appIcon) { DestroyIcon(g_appIcon); g_appIcon = NULL; }
+        probation_clear();
         for (int m = 0; m < M_N; m++) if (g_shown[m]) tray(m, NIM_DELETE);
         bars_destroy();
         PostQuitMessage(0);
@@ -3401,8 +3756,15 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     InitializeCriticalSection(&g_pioCs);
     InitializeCriticalSection(&g_scanCs);
     load();
+    crash_check();
+    g_probation = PROBE_START;
+    reg_set(L"Probation", g_probation);
     read_env();
     init_gpu();
+    {
+        SYSTEM_POWER_STATUS ps;
+        g_hasBattery = GetSystemPowerStatus(&ps) && !(ps.BatteryFlag & 128) && ps.BatteryFlag != 255;
+    }
     init_disk();
     if (wcsstr(GetCommandLineW(), L"/install-pawnio") && is_admin()) {
         HANDLE probe = CreateFileW(L"\\\\?\\GLOBALROOT\\Device\\PawnIO", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -3415,6 +3777,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     }
     pio_init();
     autostart_migrate();
+    autostart_refresh();
 
     WNDCLASSW wc; ZeroMemory(&wc, sizeof wc);
     wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = APP;
@@ -3444,8 +3807,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     g_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     SetTimer(g_wnd, 3, 30000, NULL);
     SetTimer(g_wnd, 4, 90000, NULL);
+    SetTimer(g_wnd, 5, 45000, NULL);
+    if (g_crashNote) SetTimer(g_wnd, 6, 3000, NULL);
+    if (g_askRefresh) SetTimer(g_wnd, 7, 5000, NULL);
     SetTimer(g_wnd, 2, 24u * 60 * 60 * 1000, NULL);
-    HANDLE th = CreateThread(NULL, 64 * 1024, sampler, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    HANDLE th = CreateThread(NULL, 1024 * 1024, sampler, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     refresh(1);
 
     MSG m;

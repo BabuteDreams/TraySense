@@ -10,7 +10,7 @@ Small system monitor that sits on the Windows taskbar next to the tray. Shows CP
 
 The main taskbar application uses Win32; optional AI usage and peripheral battery readings are provided by embedded .NET helpers. The self-contained executable is substantially larger than the original and extracts those helpers to a temporary folder while running. The taskbar redraws when a value changes and pauses polling when the screen is off.
 
-Works on Windows 10 and 11.
+Works on Windows 10 and 11. There's also a Linux version for KDE, GNOME and XFCE, see [linux/](linux/).
 
 Made by [@DMQ8_2](https://x.com/DMQ8_2), follow for updates and new features.
 
@@ -20,10 +20,12 @@ Temps are white when normal, orange when elevated and red when extremely high. F
 
 ## Extras
 
-All off by default, turn them on from the right click menu:
+All off by default, turn them on from right click > More readings:
 
 - CPU and GPU power draw (GPU shows watts on NVIDIA and AMD, TDP % on others)
 - GPU core clock and VRAM clock
+- GPU fan speed (rpm, or % if the card only reports that)
+- Laptop battery % and how many watts it's charging or draining
 - Storage utilization (how busy your Windows drive is)
 - VRAM usage
 
@@ -34,20 +36,15 @@ Other stuff:
 - Works on every monitor (right click > Show on) and on vertical taskbars
 - One click internet speed test (right click > Run speed test), the result shows right on the taskbar
 - Tells you when there's a new version, you download it yourself
+- If a reading ever crashes it, TraySense turns that reading off on the next start instead of crashing again
 
 ## Usage
 
 Download the exe from [releases](https://github.com/DMTWEAKS/traysense/releases) and run it. Only get it from there, see SECURITY.md for how to check it's the real one. Right click for settings, left click opens Task Manager.
 
-## Consumo de Claude y ChatGPT: cuándo usar AiUsage.exe
+## Consumo de Claude y ChatGPT
 
-`AiUsage.exe` es un programa auxiliar que lee el consumo de Claude y ChatGPT (Codex) para que TraySense lo muestre en la barra.
-
-**Úsalo** si quieres ver ese consumo: cópialo en la misma carpeta que el ejecutable de TraySense. No hace falta abrirlo, TraySense lo arranca solo. Después de copiarlo, espera un par de minutos o reinicia TraySense. Para reemplazarlo, cierra antes TraySense.
-
-**No lo necesitas** si solo quieres el monitor del sistema (CPU, RAM, GPU, disco y red).
-
-Si falta, los indicadores de Claude y ChatGPT se quedan en `--`.
+La compilación personalizada con `build.bat msvc` incorpora `AiUsage.exe` y el auxiliar de baterías Bluetooth dentro del ejecutable. TraySense los extrae a una carpeta temporal y los inicia automáticamente cuando son necesarios; no hace falta copiarlos junto al programa. Si el auxiliar de IA no puede ejecutarse, los indicadores muestran `--`.
 
 Requisitos para cada usuario de Windows:
 
@@ -59,13 +56,7 @@ Requisitos para cada usuario de Windows:
 
 Si sigue sin funcionar, ejecuta `diagnostico-ia.cmd` desde la carpeta de TraySense, sin permisos de administrador. Genera `diagnostico-ia-<equipo>.txt`. El informe incluye el nombre de usuario y del equipo, rutas, el `PATH` y los porcentajes de consumo: revísalo antes de compartirlo.
 
-Para volver a generar `AiUsage.exe` (requiere el SDK de .NET 10), desde la raíz del repositorio:
-
-```
-dotnet publish ai-usage/AiUsage.csproj -c Release -o publish
-```
-
-Copia después `publish/AiUsage.exe` a la raíz.
+Para generar el ejecutable personalizado completo se necesita el SDK de .NET 10, Windows SDK y las herramientas de C++ de Visual Studio. Ejecuta `build.bat msvc` desde un símbolo del sistema con el entorno de compilación de Visual Studio configurado.
 
 ## Uninstall
 
