@@ -34,7 +34,7 @@ public static class Usage
     // ---- Claude: además, `claude -p /usage`. Claude Code gestiona su propia sesión. ----
 
     private static readonly Regex UsageLine = new(
-        @"^Current (?<window>session|week \(all models\)): (?<used>\d+(\.\d+)?)% used(?:\W+resets (?:(?<date>[A-Z][a-z]{2} \d{1,2})(?:,| at) )?(?<time>\d{1,2}(:\d{2})?[ap]m) \((?<zone>[^)]+)\)|[ \t\r]*$)",
+        @"^Current (?<window>session|week \(all models\)): (?<used>\d+(\.\d+)?)% used(?:[^\r\n]*?\bresets (?:(?<date>[A-Z][a-z]{2} \d{1,2})(?:,| at) )?(?<time>\d{1,2}(:\d{2})?[ap]m) \((?<zone>[^)]+)\)|[^\r\n]*$)",
         RegexOptions.Multiline);
 
     /// <summary>Lee el texto de `/usage`. Una línea que no se entiende se ignora.</summary>
