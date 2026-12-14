@@ -13,17 +13,17 @@ using (parent)
     List<UsageWindow> file = [], claude = [], codex = [];
     string claudeError = "", codexError = "";
     bool disabled = false;
-    var nextQuery = DateTimeOffset.MinValue;
+    var nextClaudeQuery = DateTimeOffset.MinValue;
+    var nextCodexQuery = DateTimeOffset.MinValue;
     while (!parent.HasExited)
     {
         try { file = Usage.ParseClaude(await File.ReadAllTextAsync(Usage.ClaudeFile)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
-        if (DateTimeOffset.UtcNow >= nextQuery)
+        if (DateTimeOffset.UtcNow >= nextClaudeQuery || DateTimeOffset.UtcNow >= nextCodexQuery)
         {
-            nextQuery = DateTimeOffset.UtcNow.AddMinutes(10);
             var claudeTask = Task.Run(async () =>
             {
-                if (disabled) return;
+                if (disabled || DateTimeOffset.UtcNow < nextClaudeQuery) return;
                 try
                 {
                     var result = await Usage.ReadClaudeUsageAsync(CancellationToken.None);
@@ -31,11 +31,14 @@ using (parent)
                     else { claude = result; claudeError = ""; }
                 }
                 catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException or JsonException or System.ComponentModel.Win32Exception) { claudeError = e.Message; }
+                nextClaudeQuery = DateTimeOffset.UtcNow.AddMinutes(claudeError.Length == 0 ? 10 : 2);
             });
             var codexTask = Task.Run(async () =>
             {
+                if (DateTimeOffset.UtcNow < nextCodexQuery) return;
                 try { codex = await Usage.ReadCodexAsync(CancellationToken.None); codexError = ""; }
                 catch (Exception e) when (e is OperationCanceledException or InvalidOperationException or IOException or JsonException or System.ComponentModel.Win32Exception) { codexError = e.Message; }
+                nextCodexQuery = DateTimeOffset.UtcNow.AddMinutes(10);
             });
             await Task.WhenAll(claudeTask, codexTask);
         }
@@ -49,7 +52,10 @@ using (parent)
                     window.CapturedAt.ToString(CultureInfo.InvariantCulture)));
         }
         Add("ChatGPT", codex);
-        Add("Claude", Usage.Merge(file, claude));
+        // No mostrar como actuales lecturas antiguas si ambas fuentes dejan de actualizarse.
+        var oldestClaude = DateTimeOffset.UtcNow.AddMinutes(-30).ToUnixTimeSeconds();
+        Add("Claude", Usage.Merge(file.Where(w => w.CapturedAt >= oldestClaude),
+                                  claude.Where(w => w.CapturedAt >= oldestClaude)));
         rows.AppendLine("error\tChatGPT\t" + codexError.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '));
         rows.AppendLine("error\tClaude\t" + claudeError.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '));
         try
